@@ -1,8 +1,8 @@
 /**
  * Exposure ledger and concentration limits (advisory board B4).
  *
- * One pool per city. Collateral = the admin-set Insu backstop + active
- * provider deposits on the city's contracts − payouts made since the
+ * One pool per city. Collateral = the admin-set Insu backstop + active,
+ * non-test provider deposits on the city's contracts − payouts made since the
  * ledger started. Seeded tier capacity (current_capacity_usd) does not count.
  *
  * A sale must fit:
@@ -141,7 +141,7 @@ export async function loadCityPool(db: DbClient, city: CitySlug, now: Date = new
 
   const corridorIds = cityContracts.map((c) => c.corridor_id).filter((x): x is string => !!x)
   const [deposits, payouts, active, pending, corridors] = await Promise.all([
-    db.from('provider_positions').select('capital_deposited_usd').in('contract_id', ids).eq('status', 'active'),
+    db.from('provider_positions').select('capital_deposited_usd').in('contract_id', ids).eq('status', 'active').eq('is_test', false),
     db.from('payouts').select('amount_usd').in('contract_id', ids).neq('status', 'failed').gte('created_at', settings.ledger_started_at),
     db.from('hedger_positions')
       .select('contract_id, payout_amount_usd, payouts_remaining, purchased_at, expires_at, coverage_start, coverage_end')

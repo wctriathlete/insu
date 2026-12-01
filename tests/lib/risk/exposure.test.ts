@@ -73,9 +73,10 @@ describe('loadCityPool', () => {
       ],
       corridors: [{ id: 'cor-am', window_start: '07:00:00', window_end: '10:00:00' }],
       provider_positions: [
-        { contract_id: 'peri', status: 'active', capital_deposited_usd: 2000 },
-        { contract_id: 'peri', status: 'pending_payment', capital_deposited_usd: 9999 },
-        { contract_id: 'gt', status: 'active', capital_deposited_usd: 20000 },
+        { contract_id: 'peri', status: 'active', is_test: false, capital_deposited_usd: 2000 },
+        { contract_id: 'peri', status: 'active', is_test: true, capital_deposited_usd: 50000 }, // test deposit
+        { contract_id: 'peri', status: 'pending_payment', is_test: false, capital_deposited_usd: 9999 },
+        { contract_id: 'gt', status: 'active', is_test: false, capital_deposited_usd: 20000 },
       ],
       payouts: [
         { contract_id: 'peri', amount_usd: 100, status: 'completed', created_at: '2026-12-01T12:00:00Z' },
@@ -95,7 +96,7 @@ describe('loadCityPool', () => {
     })
   }
 
-  it('collateral = backstop + active deposits − payouts since the ledger started, for this city only', async () => {
+  it('collateral = backstop + active real deposits − payouts since the ledger started, for this city only', async () => {
     const p = await loadCityPool(db() as never, 'cdmx', now)
     expect(p).toMatchObject({ backstopUsd: 5000, depositsUsd: 2000, payoutsUsd: 100, collateralUsd: 6900 })
   })
