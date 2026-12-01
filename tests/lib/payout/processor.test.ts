@@ -388,6 +388,48 @@ describe('processPayouts — recurring contracts', () => {
     expect(db.rows('payouts')[0].trigger_day).toBe(day1)
   })
 
+  it('frozen terms: pays the amount sold, not a later tier edit', async () => {
+    // Sold at $500; the tier was later lowered to $100.
+    const db = recurringDb([recurringPosition({ terms_version: 1, trigger_condition: { metric: 'x', operator: 'gte', threshold: 1 }, payout_amount_usd: 500 })], [])
+    db.rows('oracle_readings').push({ ...reading('rc-1', at(day1)), value: { x: 2 } })
+    db.rows('coverage_tiers')[0].payout_usd = 100
+    const stripe = fakeStripe()
+    expect(await processPayouts(db as never, stripe as never)).toBe(1)
+    expect(stripe.balanceCalls[0].amount).toBe(-50000)
+  })
+
+  it('frozen terms: settles on the strike sold, ignoring trigger_met written under a recalibrated strike', async () => {
+    const urban: Contract = { ...recurring, trigger_type: 'urban' }
+    const terms = { terms_version: 1, trigger_condition: { metric: 'traffic_index', operator: 'gt', threshold: 50 }, strike_baseline_s: 1800 }
+    const db = makeDb({ contracts: [urban], positions: [recurringPosition({ ...terms, payouts_remaining: 3 })], providers: [], readings: [] })
+    db.rows('oracle_readings').push(
+      // day1: 50-min trip, recalibrated baseline 40 min → stored false; +67% vs sold 30 min → pays
+      { ...reading('rc-1', at(day1)), trigger_met: false, value: { traffic_index: 25, duration_s: 3000 } },
+      // day2: 40-min trip, loosened baseline 25 min → stored true; +33% vs sold → no pay
+      { ...reading('rc-1', at(day2)), trigger_met: true, value: { traffic_index: 60, duration_s: 2400 } },
+    )
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(1)
+    expect(db.rows('payouts').map((p) => p.trigger_day)).toEqual([day1])
+  })
+
+  it('frozen terms: enforces the cap from payouts made even if the counter is stale', async () => {
+    // Basic, already paid on day1, but the position update was lost so the
+    // counter still says 1 remaining.
+    const terms = { terms_version: 1, max_payouts: 1, trigger_condition: { metric: 'x', operator: 'gte', threshold: 1 } }
+    const db = makeDb({
+      contracts: [recurring],
+      positions: [recurringPosition({ ...terms, payouts_remaining: 1 })],
+      providers: [],
+      readings: [],
+      payouts: [{ id: 'p-day1', hedger_position_id: 'rpos-1', trigger_day: day1, status: 'completed' }],
+    })
+    db.rows('oracle_readings').push({ ...reading('rc-1', at(day1)), value: { x: 2 } }, { ...reading('rc-1', at(day2)), value: { x: 2 } })
+    const stripe = fakeStripe()
+    expect(await processPayouts(db as never, stripe as never)).toBe(0)
+    expect(stripe.balanceCalls).toHaveLength(0)
+    expect(position(db, 'rpos-1')).toMatchObject({ status: 'paid_out', payouts_remaining: 0 })
+  })
+
   it('reads past the 1000-row response cap (no trigger day silently dropped)', async () => {
     // 1,050 triggered readings early on day1 before the purchase, then one
     // payable trigger on day3. A single capped select ordered by time never

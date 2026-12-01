@@ -322,6 +322,7 @@ export type Database = {
           expires_at: string
           id: string
           last_payout_date: string | null
+          max_payouts: number | null
           payment_intent_id: string | null
           payment_provider: string
           payout_amount_mxn: number
@@ -333,7 +334,10 @@ export type Database = {
           purchased_at: string
           reserved_usd: number | null
           status: string
+          strike_baseline_s: number | null
+          terms_version: number | null
           tier_id: string
+          trigger_condition: Json | null
           user_id: string
         }
         Insert: {
@@ -345,6 +349,7 @@ export type Database = {
           expires_at: string
           id?: string
           last_payout_date?: string | null
+          max_payouts?: number | null
           payment_intent_id?: string | null
           payment_provider: string
           payout_amount_mxn?: number
@@ -356,7 +361,10 @@ export type Database = {
           purchased_at?: string
           reserved_usd?: number | null
           status?: string
+          strike_baseline_s?: number | null
+          terms_version?: number | null
           tier_id: string
+          trigger_condition?: Json | null
           user_id: string
         }
         Update: {
@@ -368,6 +376,7 @@ export type Database = {
           expires_at?: string
           id?: string
           last_payout_date?: string | null
+          max_payouts?: number | null
           payment_intent_id?: string | null
           payment_provider?: string
           payout_amount_mxn?: number
@@ -379,7 +388,10 @@ export type Database = {
           purchased_at?: string
           reserved_usd?: number | null
           status?: string
+          strike_baseline_s?: number | null
+          terms_version?: number | null
           tier_id?: string
+          trigger_condition?: Json | null
           user_id?: string
         }
         Relationships: [

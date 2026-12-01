@@ -10,6 +10,7 @@ import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
 import { activateHedgerPosition } from '@/lib/positions/activate'
 import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
 import { coverageFor } from '@/lib/utils/coverageWindow'
+import { SALE_TERMS_VERSION } from '@/lib/positions/terms'
 
 /** Stable codes the UI translates (messages errors.*); `error` stays English for logs. */
 export type PurchaseErrorCode =
@@ -67,7 +68,7 @@ export async function createHedgerPaymentIntent(
 
   const { data: contract, error: contractError } = await supabase
     .from('contracts')
-    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end)')
+    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end, baseline_duration_s)')
     .eq('id', tier.contract_id)
     .single()
 
@@ -194,6 +195,13 @@ export async function createHedgerPaymentIntent(
       coverage_period_days: isRecurring ? periodDays : null,
       reserved_usd: reservedUsd,
       payouts_remaining: payoutsRemaining,
+      // Terms frozen at sale — settlement reads these, never the live
+      // contract/corridor/tier, so a recalibration or payout edit cannot
+      // rewrite a position already sold.
+      terms_version: SALE_TERMS_VERSION,
+      max_payouts: payoutsRemaining,
+      trigger_condition: contract.trigger_condition,
+      strike_baseline_s: (contract as { corridor?: { baseline_duration_s: number | null } | null }).corridor?.baseline_duration_s ?? null,
     })
     .select('id')
     .single()

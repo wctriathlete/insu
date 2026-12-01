@@ -15,10 +15,9 @@ CREATE TABLE settlement_runs (
 ALTER TABLE settlement_runs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON settlement_runs FROM anon, authenticated;
 
--- Settlement now reads triggered readings per contract and time range.
-CREATE INDEX IF NOT EXISTS idx_oracle_contract_trigger_read
-  ON oracle_readings (contract_id, read_at)
-  WHERE trigger_met;
+-- Settlement now reads readings per contract and time range.
+CREATE INDEX IF NOT EXISTS idx_oracle_contract_read_at
+  ON oracle_readings (contract_id, read_at);
 
 -- A3: coverage starts at confirmed payment, not at checkout start
 -- (purchased_at is stamped when checkout opens). NULL on rows activated
@@ -26,3 +25,14 @@ CREATE INDEX IF NOT EXISTS idx_oracle_contract_trigger_read
 ALTER TABLE hedger_positions
   ADD COLUMN IF NOT EXISTS coverage_start timestamptz,
   ADD COLUMN IF NOT EXISTS coverage_end   timestamptz;
+
+-- A6: freeze each position's terms at sale. Settlement evaluates readings and
+-- pays amounts from these, so recalibrations and payout edits apply to new
+-- sales only. terms_version NULL = sold before this change (settles on live
+-- terms, as before). payout_amount_usd/mxn already existed and are now the
+-- authoritative payout for versioned rows.
+ALTER TABLE hedger_positions
+  ADD COLUMN IF NOT EXISTS terms_version     smallint,
+  ADD COLUMN IF NOT EXISTS max_payouts       integer,
+  ADD COLUMN IF NOT EXISTS trigger_condition jsonb,
+  ADD COLUMN IF NOT EXISTS strike_baseline_s integer;

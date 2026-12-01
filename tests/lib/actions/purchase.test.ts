@@ -342,6 +342,21 @@ describe('createHedgerPaymentIntent', () => {
     expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
   })
 
+  it('freezes the terms sold on the position (trigger, strike, payout, max payouts)', async () => {
+    setupMocks({ recurring: true })
+    const corridorContract = { ...mockRecurringContract, corridor: { window_start: '07:00:00', window_end: '10:00:00', baseline_duration_s: 1800 } }
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-recurring', 7)
+    expect(mockPositionInsert().insert.mock.calls[0][0]).toMatchObject({
+      terms_version: 1,
+      max_payouts: 1,
+      payout_amount_usd: 500,
+      trigger_condition: { metric: 'aqi', threshold: 150, operator: 'gte' },
+      strike_baseline_s: 1800,
+    })
+  })
+
   it('inserts reserved_usd = max_payouts * payout_usd for recurring contract', async () => {
     setupMocks({ recurring: true })
     const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')

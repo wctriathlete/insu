@@ -48,7 +48,7 @@ export function ProtectionCard({
   const lastCovered = new Date(new Date(coverEnd).getTime() - 1)
   const notStarted = now < new Date(coverStart).getTime()
 
-  const maxPayouts = tier.max_payouts ?? 1
+  const maxPayouts = position.max_payouts ?? tier.max_payouts ?? 1
   const payoutsMade = position.payouts_made ?? 0
   const isActive = status === 'active'
   const badge =

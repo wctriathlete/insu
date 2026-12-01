@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import type { Contract, HedgerPosition, ProviderPosition } from '@/lib/types'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
+import { triggeredUnderTerms, type SettlementReading } from '@/lib/positions/terms'
 
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -106,26 +107,20 @@ export async function processPayouts(
         .map(coverageStart)
         .reduce((a, b) => (new Date(a) < new Date(b) ? a : b))
       const since = marketDayStartUtc(marketDay(earliest))
-      const readings = await fetchAll<TriggerReading>(() => db
-        .from('oracle_readings')
-        .select('id, read_at')
-        .eq('contract_id', contract.id)
-        .eq('trigger_met', true)
-        .gte('read_at', since)
-        .order('read_at')
-        .order('id'))
+      // Positions with frozen terms re-evaluate every reading in range;
+      // pre-2026-11-30 positions only need the poller's trigger_met rows.
+      const frozen = contractPositions.some((p) => p.terms_version)
+      const readings = await fetchAll<SettlementReading>(() => {
+        let q = db
+          .from('oracle_readings')
+          .select('id, read_at, trigger_met, value')
+          .eq('contract_id', contract.id)
+          .gte('read_at', since)
+        if (!frozen) q = q.eq('trigger_met', true)
+        return q.order('read_at').order('id')
+      })
       stats.readingsScanned += readings.length
-      // Market-local trigger-day → earliest trigger reading that day, so a
-      // same-day purchase can be checked against when the trigger fired. Days
-      // are bucketed in market-local time, NOT UTC: an evening window
-      // (23:00–02:00 UTC) straddles UTC midnight and would otherwise count one
-      // rush hour as two payable days.
-      const triggerDays = new Map<string, TriggerReading>()
-      for (const r of readings) {
-        const day = marketDay(r.read_at)
-        if (!triggerDays.has(day)) triggerDays.set(day, r)
-      }
-      total += await settleRecurring(db, stripe, contract, contractPositions, triggerDays, stats)
+      total += await settleRecurring(db, stripe, contract, contractPositions, readings, stats)
     } else {
       // One-time contracts settle on their FIRST trigger ever; positions
       // bought after it never covered the event.
@@ -200,20 +195,36 @@ async function settleContract(
   return paid
 }
 
+/**
+ * What a position pays. Positions with frozen terms pay the amount stored at
+ * sale; older ones keep the historical behavior of reading the live tier
+ * (which is why a tier edit once paid $100 on a $500 position).
+ */
+async function payoutAmounts(
+  db: DbClient,
+  position: HedgerPosition,
+): Promise<{ payoutAmountUsd: number; payoutAmountMxn: number }> {
+  if (position.terms_version) {
+    return { payoutAmountUsd: Number(position.payout_amount_usd), payoutAmountMxn: Number(position.payout_amount_mxn) }
+  }
+  const { data: tier } = await db
+    .from('coverage_tiers')
+    .select('payout_usd, payout_mxn')
+    .eq('id', position.tier_id)
+    .single()
+  return {
+    payoutAmountUsd: tier ? Number((tier as { payout_usd: number }).payout_usd) : position.payout_amount_usd,
+    payoutAmountMxn: tier ? Number((tier as { payout_mxn: number }).payout_mxn) : position.payout_amount_mxn,
+  }
+}
+
 async function payoutPosition(
   db: DbClient,
   stripe: StripeClient,
   contractId: string,
   position: HedgerPosition,
 ): Promise<number> {
-  // Fetch authoritative payout amount from the tier, not the stored position value
-  const { data: tier } = await db
-    .from('coverage_tiers')
-    .select('payout_usd, payout_mxn')
-    .eq('id', position.tier_id)
-    .single()
-  const payoutAmountUsd = tier ? Number((tier as { payout_usd: number }).payout_usd) : position.payout_amount_usd
-  const payoutAmountMxn = tier ? Number((tier as { payout_mxn: number }).payout_mxn) : position.payout_amount_mxn
+  const { payoutAmountUsd, payoutAmountMxn } = await payoutAmounts(db, position)
 
   // Idempotency: skip if a non-failed payout already exists (prevents duplicate charges on retry)
   const { data: existingPayout } = await db
@@ -283,18 +294,42 @@ async function settleRecurring(
   stripe: StripeClient,
   contract: Contract,
   positions: HedgerPosition[],
-  triggerDays: Map<string, TriggerReading>,
+  readings: SettlementReading[],
   stats: SettlementStats,
 ): Promise<number> {
-  const days = [...triggerDays.keys()].sort()
   let paid = 0
   for (const pos of positions) {
-    // Same market-local bucketing as the trigger days above
+    // Market-local trigger-day → earliest reading that breached THIS
+    // position's terms that day (readings arrive in time order), so a
+    // same-day purchase can be checked against when the trigger fired. Days
+    // are bucketed in market-local time, NOT UTC: an evening window
+    // (23:00–02:00 UTC) straddles UTC midnight and would otherwise count one
+    // rush hour as two payable days.
+    const triggerDays = new Map<string, TriggerReading>()
+    for (const r of readings) {
+      if (!triggeredUnderTerms(pos, contract.trigger_type, r)) continue
+      const day = marketDay(r.read_at)
+      if (!triggerDays.has(day)) triggerDays.set(day, r)
+    }
+    const days = [...triggerDays.keys()].sort()
+
     // Coverage end is exclusive: day-based coverage ends at the next local
     // midnight, which must not count as one more covered day.
     const windowStart = marketDay(coverageStart(pos))
     const windowEnd = marketDay(new Date(new Date(coverageEnd(pos)).getTime() - 1))
     let remaining = pos.payouts_remaining ?? 1
+    if (pos.max_payouts) {
+      // The cap comes from payouts actually made, not only the counter: if a
+      // position update is ever lost again, the counter goes stale and
+      // per-day idempotency alone would let a NEW day pay past the cap.
+      const { count, error } = await db
+        .from('payouts')
+        .select('id', { count: 'exact', head: true })
+        .eq('hedger_position_id', pos.id)
+        .neq('status', 'failed')
+      if (error) throw new Error(`Failed to count payouts for ${pos.id}: ${error.message}`)
+      remaining = Math.min(remaining, pos.max_payouts - (count ?? 0))
+    }
     let lastDay = pos.last_payout_date ?? null
     const startRemaining = remaining
     for (const day of days) {
@@ -348,14 +383,7 @@ async function payoutOnce(
   position: HedgerPosition,
   day: string,
 ): Promise<number> {
-  // Fetch authoritative payout amount from the tier
-  const { data: tier } = await db
-    .from('coverage_tiers')
-    .select('payout_usd, payout_mxn')
-    .eq('id', position.tier_id)
-    .single()
-  const payoutAmountUsd = tier ? Number((tier as { payout_usd: number }).payout_usd) : position.payout_amount_usd
-  const payoutAmountMxn = tier ? Number((tier as { payout_mxn: number }).payout_mxn) : position.payout_amount_mxn
+  const { payoutAmountUsd, payoutAmountMxn } = await payoutAmounts(db, position)
 
   // Idempotency: skip if a non-failed payout already exists for this position+day
   const { data: existing } = await db

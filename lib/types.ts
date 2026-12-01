@@ -130,6 +130,11 @@ export interface HedgerPosition {
   /** Set at payment confirmation; null on rows activated before 2026-11-30. */
   coverage_start?: string | null
   coverage_end?: string | null
+  /** Terms frozen at sale; null on rows sold before 2026-11-30 (live terms). */
+  terms_version?: number | null
+  max_payouts?: number | null
+  trigger_condition?: Record<string, unknown> | null
+  strike_baseline_s?: number | null
   coverage_period_days?: number | null
   payouts_remaining?: number | null
   payouts_made?: number
