@@ -186,10 +186,22 @@ export async function ensureCorridorPolylines(
   return count
 }
 
+/** What a poll was asked to do: contracts due a reading this run. */
+export interface PollStats {
+  due: number
+}
+
+/**
+ * Poll every due contract and record its readings. Returns how many
+ * contracts got at least one reading written; `stats.due` counts how many
+ * should have, so a caller can tell an idle run (nothing due, e.g. outside
+ * every corridor window) from a broken one (due > 0, nothing written).
+ */
 export async function pollContracts(
   db: DbClient = getClient(),
   readingFetcher: ReadingFetcher = defaultFetcher,
   triggerTypes: string[] = [...POLLABLE_TRIGGER_TYPES],
+  stats: PollStats = { due: 0 },
 ): Promise<number> {
   const { data: contracts } = await db
     .from('contracts')
@@ -212,6 +224,7 @@ export async function pollContracts(
         corridorBaselineS = corridor.baseline_duration_s ?? null
       }
 
+      stats.due++
       const readings = await readingFetcher(contract)
       if (!readings || readings.length === 0) continue
 
@@ -224,22 +237,27 @@ export async function pollContracts(
       const canEvaluate =
         contract.trigger_type !== 'urban' || (corridorBaselineS ?? 0) > 0
 
+      let written = 0
       for (const reading of readings) {
         const trigger_met = condition.metric && canEvaluate
           ? evaluateTrigger(condition, reading.value)
           : false
 
-        await db.from('oracle_readings').insert({
+        const { error } = await db.from('oracle_readings').insert({
           contract_id: contract.id,
           source: reading.source,
           reading_type: reading.reading_type,
           value: reading.value,
           trigger_met,
         })
+        // A rejected insert (e.g. a source the CHECK constraint doesn't know)
+        // used to count as a successful poll and hide the outage.
+        if (error) console.error('Oracle reading insert failed for contract', contract.id, error.message)
+        else written++
       }
-      count++
-    } catch {
-      console.error('Oracle poll error for contract', contract.id)
+      if (written > 0) count++
+    } catch (err) {
+      console.error('Oracle poll error for contract', contract.id, err)
     }
   }
   return count

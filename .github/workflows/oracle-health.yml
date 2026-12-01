@@ -1,0 +1,29 @@
+name: Oracle health (watchdog)
+
+# Independent dead-man's switch for the oracle. The primary scheduler is
+# cron-job.org; if it (or the app) stops writing readings, this workflow's
+# /api/oracle-health call returns 503, the run fails, and GitHub emails the
+# failure. GitHub throttles scheduled runs (a few per day in practice), so
+# this backs up a 15-min cron-job.org health job — it does not replace it.
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+jobs:
+  health:
+    name: Check oracle feeds
+    runs-on: ubuntu-latest
+    steps:
+      - name: GET /api/oracle-health
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          code=$(curl -sS -o /tmp/body -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://insu-theta.vercel.app/api/oracle-health")
+          echo "HTTP ${code}"
+          cat /tmp/body
+          echo
+          test "${code}" = "200"

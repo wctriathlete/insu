@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateCronRequest } from '@/lib/auth/cronAuth'
-import { pollContracts, ensureCorridorPolylines, POLLABLE_TRIGGER_TYPES } from '@/lib/oracle/poll'
+import { pollContracts, ensureCorridorPolylines, POLLABLE_TRIGGER_TYPES, type PollStats } from '@/lib/oracle/poll'
 
 /**
  * Optional `?types=urban,weather` scopes the poll to specific trigger types so
@@ -27,8 +27,16 @@ async function handlePoll(req: NextRequest) {
     const filled = await ensureCorridorPolylines()
     return NextResponse.json({ polylines_filled: filled })
   }
-  const count = await pollContracts(undefined, undefined, parseTypes(req))
-  return NextResponse.json({ readings: count })
+  const stats: PollStats = { due: 0 }
+  const count = await pollContracts(undefined, undefined, parseTypes(req), stats)
+  // Contracts were due and nothing was written: fail loudly so the scheduler
+  // (cron-job.org) records a failure. It used to return 200 here, which is
+  // how the 2026-09-21 → 10-04 outage went unnoticed for 12 days.
+  if (stats.due > 0 && count === 0) {
+    console.error('Oracle poll wrote no readings', { due: stats.due })
+    return NextResponse.json({ readings: 0, due: stats.due, error: 'No readings written' }, { status: 503 })
+  }
+  return NextResponse.json({ readings: count, due: stats.due })
 }
 
 // Vercel Cron sends GET; POST is kept for manual triggering
