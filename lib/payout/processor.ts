@@ -258,13 +258,19 @@ async function settleRecurring(
       }
     }
     if (startRemaining !== remaining || pos.status === 'active') {
-      const knockedOut = remaining <= 0
-      await db.from('hedger_positions').update({
+      // An exhausted position ends as 'paid_out' — the terminal status the
+      // hedger_positions CHECK constraint and the dashboard already know.
+      // (A bespoke 'knocked_out' status was rejected by the constraint, which
+      // dropped the whole update, so payouts_remaining never decremented and
+      // the payout cap was never enforced.)
+      const exhausted = remaining <= 0
+      const { error } = await db.from('hedger_positions').update({
         payouts_remaining: remaining,
         payouts_made: (pos.payouts_made ?? 0) + (startRemaining - remaining),
         last_payout_date: lastDay,
-        status: knockedOut ? 'knocked_out' : 'active',
+        status: exhausted ? 'paid_out' : 'active',
       }).eq('id', pos.id)
+      if (error) console.error('Failed to update recurring position', pos.id, error)
     }
   }
   // Recurring contracts are NEVER settled — the market stays live.
