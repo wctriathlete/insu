@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
-import { pollContracts, ensureCorridorPolylines, POLLABLE_TRIGGER_TYPES } from '@/lib/oracle/poll'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { pollContracts, ensureCorridorPolylines, isWithinWindow, POLLABLE_TRIGGER_TYPES } from '@/lib/oracle/poll'
 import type { Contract } from '@/lib/types'
 
 vi.mock('@/lib/oracle/gasFetcher', () => ({
@@ -414,5 +414,24 @@ describe('POLLABLE_TRIGGER_TYPES', () => {
   it('includes air_quality and flood', () => {
     expect(POLLABLE_TRIGGER_TYPES).toContain('air_quality')
     expect(POLLABLE_TRIGGER_TYPES).toContain('flood')
+  })
+})
+
+describe('isWithinWindow', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('treats 00:31 local as inside an all-day window (midnight hour is 00, never 24)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T06:31:00Z')) // 00:31 market time
+    expect(isWithinWindow('00:00', '23:59')).toBe(true)
+    expect(isWithinWindow('07:00', '10:00')).toBe(false)
+  })
+
+  it('respects the window bounds', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T13:00:00Z')) // 07:00 market time
+    expect(isWithinWindow('07:00:00', '10:00:00')).toBe(true)
+    vi.setSystemTime(new Date('2026-12-01T16:00:00Z')) // 10:00, end exclusive
+    expect(isWithinWindow('07:00:00', '10:00:00')).toBe(false)
   })
 })

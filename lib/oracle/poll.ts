@@ -27,15 +27,18 @@ function getClient(): DbClient {
 
 export function isWithinWindow(windowStart: string, windowEnd: string): boolean {
   // Mexico City abolished DST in 2023 — permanently UTC-6.
+  // hourCycle 'h23', not hour12: false — some ICU builds (e.g. CI's Node)
+  // render the midnight hour as "24:xx" with hour12: false, which put every
+  // window out of reach between 00:00 and 00:59 local.
   const mexicoCityTime = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Mexico_City',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).format(new Date())
 
   const [nowH, nowM] = mexicoCityTime.split(':').map(Number)
-  const nowMinutes = nowH * 60 + nowM
+  const nowMinutes = (nowH % 24) * 60 + nowM
   const [startH, startM] = windowStart.substring(0, 5).split(':').map(Number)
   const [endH, endM] = windowEnd.substring(0, 5).split(':').map(Number)
   return nowMinutes >= startH * 60 + startM && nowMinutes < endH * 60 + endM
