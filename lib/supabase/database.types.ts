@@ -117,6 +117,7 @@ export type Database = {
       contracts: {
         Row: {
           category_id: string
+          city_slug: string | null
           corridor_id: string | null
           created_at: string
           created_by: string
@@ -140,6 +141,7 @@ export type Database = {
         }
         Insert: {
           category_id: string
+          city_slug?: string | null
           corridor_id?: string | null
           created_at?: string
           created_by: string
@@ -163,6 +165,7 @@ export type Database = {
         }
         Update: {
           category_id?: string
+          city_slug?: string | null
           corridor_id?: string | null
           created_at?: string
           created_by?: string

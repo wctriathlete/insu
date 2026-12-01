@@ -20,6 +20,8 @@ const {
   mockCreateNotification,
   mockActivate,
   mockExpireStaleCheckouts,
+  mockCheckNewPosition,
+  mockLoadCityPool,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockTierQuery: vi.fn(),
@@ -38,7 +40,12 @@ const {
   mockCreateNotification: vi.fn(),
   mockActivate: vi.fn(),
   mockExpireStaleCheckouts: vi.fn(),
+  mockCheckNewPosition: vi.fn(),
+  mockLoadCityPool: vi.fn(),
 }))
+
+// The pool loader and limits are covered in tests/lib/risk/exposure.test.ts.
+vi.mock('@/lib/risk/exposure', () => ({ loadCityPool: mockLoadCityPool, checkNewPosition: mockCheckNewPosition }))
 
 // Covered by tests/lib/positions/*.test.ts against an in-memory DB.
 vi.mock('@/lib/positions/activate', () => ({ activateHedgerPosition: mockActivate }))
@@ -129,6 +136,7 @@ const mockTier = {
 
 const mockContract = {
   id: 'c1',
+  city_slug: 'cdmx',
   trigger_type: 'events',
   status: 'active',
   launch_stage: 'live',
@@ -155,6 +163,7 @@ const mockRecurringTier = {
 
 const mockRecurringContract = {
   id: 'c2',
+  city_slug: 'cdmx',
   trigger_type: 'urban',
   status: 'active',
   launch_stage: 'live',
@@ -244,6 +253,8 @@ function setupMocks(opts: { recurring?: boolean; firedRows?: unknown[]; reading?
 
   mockPaymentIntentsCreate.mockResolvedValue({ id: 'pi_test', client_secret: 'secret_test' })
   mockPaymentIntentsUpdate.mockResolvedValue({})
+  mockLoadCityPool.mockResolvedValue({ collateralUsd: 10_000, positions: [] })
+  mockCheckNewPosition.mockReturnValue(null)
 }
 
 describe('createHedgerPaymentIntent', () => {
@@ -340,6 +351,36 @@ describe('createHedgerPaymentIntent', () => {
     const result = await createHedgerPaymentIntent('tier-recurring', 7)
     expect(result).toMatchObject({ code: 'sourcePaused' })
     expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('checks the sale against its city pool with the days it would cover', async () => {
+    setupMocks({ recurring: true })
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-recurring', 7)
+    expect(mockLoadCityPool).toHaveBeenCalledWith(expect.anything(), 'cdmx')
+    expect(mockCheckNewPosition).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      contract_id: 'c2', payout_usd: 500, max_payouts: 1, days: expect.arrayContaining([expect.any(String)]),
+    }))
+    expect(mockCheckNewPosition.mock.calls[0][1].days).toHaveLength(7)
+  })
+
+  it('refuses a sale the exposure limits reject, before charging', async () => {
+    setupMocks({ recurring: true })
+    mockCheckNewPosition.mockReturnValue({ reason: 'corridorDayLimit', day: '2026-12-02', limitUsd: 2000 })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 7)).toMatchObject({ code: 'capacityTooLow' })
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+    vi.mocked(console.warn).mockRestore()
+  })
+
+  it('reports an unfunded city as no capital yet', async () => {
+    setupMocks({ recurring: true })
+    mockCheckNewPosition.mockReturnValue({ reason: 'noCapital' })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 7)).toMatchObject({ code: 'noCapital' })
+    vi.mocked(console.warn).mockRestore()
   })
 
   it('refuses fuel Pro while it is being recalibrated', async () => {
