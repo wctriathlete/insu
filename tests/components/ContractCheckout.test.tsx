@@ -170,11 +170,17 @@ describe('ContractCheckout', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('La condición está activa ahora mismo')
   })
 
-  it('disables the main button with a reason when the pool has no room', () => {
-    renderCheckout(bundle([tier({ current_capacity_usd: 0 }), tier({ id: 'pro', name: 'premium', max_payouts: 3, current_capacity_usd: 0 })]))
+  it('disables the main button with a reason when the city pool has no room', () => {
+    // Room comes from the server-side exposure check, not the tier's seeded capacity.
+    renderCheckout({ ...bundle(), roomByTier: { basic: false, pro: false } })
     expect(screen.getByRole('button', { name: 'Proteger 7 días' })).toBeDisabled()
     expect(screen.getByText('Sin cupo por ahora.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Avísame cuando haya cupo' })).toBeInTheDocument()
+  })
+
+  it('ignores seeded tier capacity when the exposure check says there is room', () => {
+    renderCheckout({ ...bundle([tier({ current_capacity_usd: 0 }), tier({ id: 'pro', name: 'premium', max_payouts: 3, current_capacity_usd: 0 })]), roomByTier: { basic: true, pro: true } })
+    expect(screen.queryByText('Sin cupo por ahora.')).not.toBeInTheDocument()
   })
 
   it('links to providing capital quietly, not as an equal button', () => {

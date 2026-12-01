@@ -3,13 +3,15 @@
 import Stripe from 'stripe'
 import { revalidatePath } from 'next/cache'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { validateProviderCapacity, validateBuyerCapacity } from '@/lib/utils/capacity'
+import { validateProviderCapacity } from '@/lib/utils/capacity'
 import { dailyHazard, priceTenor, capacityFactor, tenorAvailable, PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
 import { activateHedgerPosition } from '@/lib/positions/activate'
 import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
-import { coverageFor } from '@/lib/utils/coverageWindow'
+import { coverageFor, coverageDays } from '@/lib/utils/coverageWindow'
+import { loadCityPool, checkNewPosition, roomByTier } from '@/lib/risk/exposure'
+import { citySlugOf } from '@/lib/contracts/display'
 import { SALE_TERMS_VERSION } from '@/lib/positions/terms'
 import { isLive } from '@/lib/launch'
 import { sourceIsDark, tierSuspended } from '@/lib/contracts/saleGate'
@@ -65,12 +67,9 @@ export async function createHedgerPaymentIntent(
 
   if (tierError || !tier) return { error: 'Protection tier not found', code: 'tierNotFound' }
 
-  const capacityError = validateBuyerCapacity(tier.current_capacity_usd, tier.max_payouts * tier.payout_usd)
-  if (capacityError) return { error: capacityError, code: tier.current_capacity_usd <= 0 ? 'noCapital' : 'capacityTooLow' }
-
   const { data: contract, error: contractError } = await supabase
     .from('contracts')
-    .select('id, status, launch_stage, is_recurring, trigger_type, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end, baseline_duration_s)')
+    .select('id, status, launch_stage, is_recurring, trigger_type, trigger_condition, trigger_deadline, created_at, city_slug, location, corridor:corridors(window_start, window_end, baseline_duration_s)')
     .eq('id', tier.contract_id)
     .single()
 
@@ -113,6 +112,7 @@ export async function createHedgerPaymentIntent(
 
   let periodPremium: number
   let expiresAt: string
+  let coveredDays: string[]
   let reservedUsd: number
   let payoutsRemaining: number
 
@@ -153,11 +153,13 @@ export async function createHedgerPaymentIntent(
     // Preview of the coverage this checkout buys if paid now; activation
     // recomputes it from the actual payment time.
     const corridor = (contract as { corridor?: { window_start: string; window_end: string } | null }).corridor ?? null
-    expiresAt = coverageFor(
+    const preview = coverageFor(
       new Date(),
       periodDays,
       corridor ? { start: corridor.window_start, end: corridor.window_end } : null,
-    ).end
+    )
+    expiresAt = preview.end
+    coveredDays = preview.days
     reservedUsd = tier.max_payouts * tier.payout_usd
     payoutsRemaining = tier.max_payouts
   } else {
@@ -167,6 +169,25 @@ export async function createHedgerPaymentIntent(
       : new Date().toISOString()
     reservedUsd = tier.payout_usd
     payoutsRemaining = 1
+    coveredDays = coverageDays(new Date().toISOString(), expiresAt)
+  }
+
+  // Exposure limits on the city's pool (lib/risk/exposure.ts): full
+  // collateral, per-position, per corridor-day and per city-day. The service
+  // client is needed to see every buyer's positions.
+  const city = citySlugOf(contract as never)
+  if (!city) return { error: 'This protection is no longer open', code: 'closed' }
+  const denial = checkNewPosition(await loadCityPool(createServiceClient(), city), {
+    contract_id: contract.id,
+    payout_usd: Number(tier.payout_usd),
+    max_payouts: payoutsRemaining,
+    days: coveredDays,
+  })
+  if (denial) {
+    console.warn('Sale refused by exposure limits', { contract: contract.id, tier: tierId, ...denial })
+    return denial.reason === 'noCapital'
+      ? { error: 'No capital in pool yet — check back soon', code: 'noCapital' }
+      : { error: 'The pool cannot back this option right now', code: 'capacityTooLow' }
   }
 
   const amountCents = Math.max(50, Math.round(periodPremium * 100))
@@ -425,19 +446,26 @@ async function notifyCapacityWatchers(db: any, contractId: string): Promise<void
   try {
     const { data: contract } = await db
       .from('contracts')
-      .select('title, launch_stage')
+      .select('id, title, launch_stage, city_slug, location, corridor:corridors(window_start, window_end)')
       .eq('id', contractId)
       .single()
     if (!contract || !isLive(contract)) return
+    const city = citySlugOf(contract)
+    if (!city) return
 
-    // Only announce room once some tier can actually back a purchase again.
+    // Only announce room once some tier can actually be sold again under the
+    // city's exposure limits.
     const { data: tiers } = await db
       .from('coverage_tiers')
-      .select('current_capacity_usd, payout_usd, max_payouts')
+      .select('id, payout_usd, max_payouts')
       .eq('contract_id', contractId)
-    const hasRoom = ((tiers ?? []) as { current_capacity_usd: number; payout_usd: number; max_payouts: number }[])
-      .some((t) => Number(t.current_capacity_usd) >= Number(t.payout_usd) * Number(t.max_payouts ?? 1))
-    if (!hasRoom) return
+    const corridor = contract.corridor as { window_start: string; window_end: string } | null
+    const room = roomByTier(
+      await loadCityPool(db, city),
+      { id: contractId, window: corridor ? { start: corridor.window_start, end: corridor.window_end } : null },
+      (tiers ?? []) as Array<{ id: string; payout_usd: number; max_payouts: number }>,
+    )
+    if (!Object.values(room).some(Boolean)) return
 
     const { data: watchers } = await db
       .from('launch_interest')

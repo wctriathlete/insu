@@ -78,7 +78,8 @@ class Query implements PromiseLike<{ data: unknown; error: DbError | null; count
   private orders: Array<{ col: string; asc: boolean }> = []
   private rangeFrom = 0
   private rangeTo: number | null = null
-  private op: 'select' | 'insert' | 'update' | 'delete' = 'select'
+  private op: 'select' | 'insert' | 'update' | 'delete' | 'upsert' = 'select'
+  private conflictCol = 'id'
   private payload: Row | Row[] | null = null
   private returning = false
   private countMode = false
@@ -98,6 +99,7 @@ class Query implements PromiseLike<{ data: unknown; error: DbError | null; count
   }
   insert(payload: Row | Row[]) { this.op = 'insert'; this.payload = payload; return this }
   update(payload: Row) { this.op = 'update'; this.payload = payload; return this }
+  upsert(payload: Row, opts?: { onConflict?: string }) { this.op = 'upsert'; this.payload = payload; this.conflictCol = opts?.onConflict ?? 'id'; return this }
   delete() { this.op = 'delete'; return this }
 
   eq(col: string, v: unknown) { this.filters.push((r) => r[col] === v); return this }
@@ -149,6 +151,18 @@ class Query implements PromiseLike<{ data: unknown; error: DbError | null; count
         this.db.log.push({ op: 'insert', table: this.table, row: { ...row } })
       }
       return this.returning ? this.shape(created.map((r) => ({ ...r }))) : { data: null, error: null }
+    }
+
+    if (this.op === 'upsert') {
+      const row = this.payload as Row
+      const existing = rows.find((r) => r[this.conflictCol] === row[this.conflictCol])
+      const next = existing ? { ...existing, ...row } : { id: newId(this.table), ...row }
+      const err = this.db.violation(this.table, next, existing?.id)
+      if (err) return { data: null, error: err }
+      if (existing) Object.assign(existing, row)
+      else rows.push(next)
+      this.db.log.push({ op: existing ? 'update' : 'insert', table: this.table, row: { ...next } })
+      return { data: null, error: null }
     }
 
     if (this.op === 'update') {

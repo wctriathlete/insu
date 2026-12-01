@@ -117,6 +117,7 @@ export type Database = {
       contracts: {
         Row: {
           category_id: string
+          city_slug: string | null
           corridor_id: string | null
           created_at: string
           created_by: string
@@ -140,6 +141,7 @@ export type Database = {
         }
         Insert: {
           category_id: string
+          city_slug?: string | null
           corridor_id?: string | null
           created_at?: string
           created_by: string
@@ -163,6 +165,7 @@ export type Database = {
         }
         Update: {
           category_id?: string
+          city_slug?: string | null
           corridor_id?: string | null
           created_at?: string
           created_by?: string
@@ -697,6 +700,7 @@ export type Database = {
           expected_return_mxn: number
           expected_return_usd: number
           id: string
+          is_test: boolean
           payment_intent_id: string | null
           payment_provider: string
           settled_at: string | null
@@ -715,6 +719,7 @@ export type Database = {
           expected_return_mxn?: number
           expected_return_usd?: number
           id?: string
+          is_test?: boolean
           payment_intent_id?: string | null
           payment_provider: string
           settled_at?: string | null
@@ -733,6 +738,7 @@ export type Database = {
           expected_return_mxn?: number
           expected_return_usd?: number
           id?: string
+          is_test?: boolean
           payment_intent_id?: string | null
           payment_provider?: string
           settled_at?: string | null

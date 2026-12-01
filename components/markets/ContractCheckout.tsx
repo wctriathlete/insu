@@ -38,6 +38,8 @@ export interface DetailBundle {
   contract: ContractDetailData
   latestReading: LatestOracleReading | null
   metricSeries: DailyMetricPoint[]
+  /** Tier id → can be sold now under the city's exposure limits (server-computed). */
+  roomByTier?: Record<string, boolean>
 }
 
 export interface InitialSelection {
@@ -112,7 +114,8 @@ export default function ContractCheckout({
     ? quoteTiers(contract.coverage_tiers, periodDays, contract.trigger_condition, latestReading)
     : Object.fromEntries(contract.coverage_tiers.map((tier) => [tier.id, tier.premium_usd]))
   // Same rule as the server (createHedgerPaymentIntent): the pool must back every payout the tier can make.
-  const hasRoom = (tier: (typeof tiers)[number]) => tier.current_capacity_usd >= tier.payout_usd * tier.max_payouts
+  // Exposure limits on the city pool, computed on the server; checkout re-checks the exact period.
+  const hasRoom = (tier: (typeof tiers)[number]) => bundle.roomByTier?.[tier.id] ?? true
   const paused = (tier: (typeof tiers)[number]) => tierSuspended(contract.trigger_type, tier.max_payouts)
   const proLocked = (tier: (typeof tiers)[number]) =>
     paused(tier) || (isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS)

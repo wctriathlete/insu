@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import Header from '@/components/layout/Header'
 import ContractDetail from '@/components/markets/ContractDetail'
 import ComingSoonScreen from '@/components/markets/ComingSoonScreen'
@@ -8,6 +8,8 @@ import type { ContractDetailData, LatestOracleReading, Corridor } from '@/lib/ty
 import type { DisplayMode } from '@/lib/currency/config'
 import { aggregateDailyOracleSeries, type DailyMetricPoint } from '@/lib/oracle/dailySeries'
 import { isLive } from '@/lib/launch'
+import { loadCityPool, roomByTier } from '@/lib/risk/exposure'
+import { citySlugOf } from '@/lib/contracts/display'
 
 // `*` (not an explicit column list) keeps this query valid before and after
 // the Sereno naming migration adds columns.
@@ -72,6 +74,33 @@ async function loadBundle(supabase: Supabase, contract: ContractDetailData): Pro
   }
 }
 
+/**
+ * Mark which tiers can be sold now under the city's exposure limits. Needs
+ * the service client (every buyer's positions); only booleans reach the page.
+ * On failure the page stays buyable and checkout enforces the limits.
+ */
+async function attachRoom(bundles: DetailBundle[]): Promise<DetailBundle[]> {
+  try {
+    const city = citySlugOf(bundles[0].contract as never)
+    if (!city) return bundles
+    const pool = await loadCityPool(createServiceClient(), city)
+    return bundles.map((b) => {
+      const c = b.contract.corridor as Corridor | null
+      return {
+        ...b,
+        roomByTier: roomByTier(
+          pool,
+          { id: b.contract.id, window: c ? { start: c.window_start, end: c.window_end } : null },
+          b.contract.coverage_tiers,
+        ),
+      }
+    })
+  } catch (err) {
+    console.error('[MarketPage] exposure check failed:', err)
+    return bundles
+  }
+}
+
 export default async function MarketPage({
   params,
   searchParams,
@@ -133,7 +162,9 @@ export default async function MarketPage({
     }
   }
 
-  const bundles = await Promise.all([contract, ...(sibling ? [sibling] : [])].map((c) => loadBundle(supabase, c)))
+  const bundles = await attachRoom(
+    await Promise.all([contract, ...(sibling ? [sibling] : [])].map((c) => loadBundle(supabase, c))),
+  )
   const periodDays = Number(query.period)
 
   return (
