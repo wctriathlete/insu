@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkNewPosition, loadCityPool, reservedUsd, DEFAULT_POOL_SETTINGS, type PoolState, type ExposurePosition } from '@/lib/risk/exposure'
+import { checkNewPosition, loadCityPool, reservedUsd, corridorUtilization, DEFAULT_POOL_SETTINGS, type PoolState, type ExposurePosition } from '@/lib/risk/exposure'
 import { FakeDb } from '../../helpers/fakeDb'
 
 const settings = { city: 'cdmx' as const, ...DEFAULT_POOL_SETTINGS, ledger_started_at: '2026-12-01T00:00:00Z' }
@@ -113,5 +113,15 @@ describe('loadCityPool', () => {
     d.tables.city_pools = []
     const p = await loadCityPool(d as never, 'cdmx', now)
     expect(p.settings).toMatchObject({ backstop_usd: 0, corridor_day_pct: 0.2, city_day_pct: 0.4, position_pct: 0.05 })
+  })
+})
+
+describe('corridorUtilization', () => {
+  it('is the fullest covered day as a share of the corridor-day cap', () => {
+    // $10,000 pool → $2,000 corridor-day cap; 10 Basic on Dec 3 = 50%
+    const p = pool(10_000, Array.from({ length: 10 }, () => pos('peri', ['2026-12-03'])))
+    expect(corridorUtilization(p, 'peri', ['2026-12-02', '2026-12-03'])).toBe(0.5)
+    expect(corridorUtilization(p, 'other', ['2026-12-03'])).toBe(0)
+    expect(corridorUtilization(pool(0), 'peri', ['2026-12-03'])).toBe(1)
   })
 })

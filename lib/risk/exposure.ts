@@ -218,3 +218,12 @@ export function roomByTier(
   }
   return out
 }
+
+/** Highest share of the corridor-day cap already sold on any of `days` (0..1+). */
+export function corridorUtilization(pool: PoolState, contractId: string, days: string[]): number {
+  const cap = pool.settings.corridor_day_pct * pool.collateralUsd
+  if (cap <= 0) return 1
+  let max = 0
+  for (const day of days) max = Math.max(max, dayExposure(pool.positions, day, contractId) / cap)
+  return max
+}
