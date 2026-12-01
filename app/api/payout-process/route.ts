@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import Stripe from 'stripe'
 import { validateCronRequest } from '@/lib/auth/cronAuth'
-import { processPayouts, expireContracts } from '@/lib/payout/processor'
+import { runSettlement } from '@/lib/payout/processor'
+import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
 
 async function handlePayouts(req: NextRequest) {
   const authError = validateCronRequest(req)
@@ -12,10 +13,13 @@ async function handlePayouts(req: NextRequest) {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
   )
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!)
-  const [paid, expired] = await Promise.all([
-    processPayouts(db, stripe),
-    expireContracts(db),
-  ])
+  // Housekeeping first; it must never block settlement.
+  try {
+    await expireStaleCheckouts(db, stripe)
+  } catch (err) {
+    console.error('expireStaleCheckouts failed:', err)
+  }
+  const { paid, expired } = await runSettlement(db, stripe)
   return NextResponse.json({ paid, expired })
 }
 

@@ -4,9 +4,13 @@ import Stripe from 'stripe'
 import { revalidatePath } from 'next/cache'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { validateProviderCapacity, validateBuyerCapacity } from '@/lib/utils/capacity'
-import { dailyHazard, priceTenor, capacityFactor, tenorAvailable } from '@/lib/pricing/derivative'
+import { dailyHazard, priceTenor, capacityFactor, tenorAvailable, PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
+import { activateHedgerPosition } from '@/lib/positions/activate'
+import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
+import { coverageFor } from '@/lib/utils/coverageWindow'
+import { SALE_TERMS_VERSION } from '@/lib/positions/terms'
 
 /** Stable codes the UI translates (messages errors.*); `error` stays English for logs. */
 export type PurchaseErrorCode =
@@ -32,6 +36,14 @@ export async function createHedgerPaymentIntent(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { error: 'You must be signed in to purchase protection', code: 'signInToBuy' }
 
+  // Abandoned checkouts expire first, so they never count toward the cap
+  // below — before this, five abandoned checkouts locked a buyer out for good.
+  try {
+    await expireStaleCheckouts(createServiceClient(), getStripe(), { userId: user.id })
+  } catch (err) {
+    console.error('expireStaleCheckouts failed:', err)
+  }
+
   // Prevent flood: cap pending purchases at 5 per user
   const { count: pendingCount, error: countError } = await supabase
     .from('hedger_positions')
@@ -56,7 +68,7 @@ export async function createHedgerPaymentIntent(
 
   const { data: contract, error: contractError } = await supabase
     .from('contracts')
-    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at')
+    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end, baseline_duration_s)')
     .eq('id', tier.contract_id)
     .single()
 
@@ -100,6 +112,9 @@ export async function createHedgerPaymentIntent(
 
   if (isRecurring) {
     if (!periodDays) return { error: 'Choose a protection period', code: 'choosePeriod' }
+    if (tier.max_payouts > 1 && periodDays < PRO_MIN_TENOR_DAYS) {
+      return { error: `Pro protection needs a period of ${PRO_MIN_TENOR_DAYS} days or more.`, code: 'periodUnavailable' }
+    }
     const { data: latest } = await supabase
       .from('oracle_readings')
       .select('value, trigger_met')
@@ -125,7 +140,14 @@ export async function createHedgerPaymentIntent(
     }
     const cap = capacityFactor(tier.current_capacity_usd, tier.max_capacity_usd)
     periodPremium = priceTenor(tier.payout_usd, periodDays, p, tier.max_payouts, { capacityFactor: cap }).premiumUsd
-    expiresAt = new Date(Date.now() + periodDays * 86_400_000).toISOString()
+    // Preview of the coverage this checkout buys if paid now; activation
+    // recomputes it from the actual payment time.
+    const corridor = (contract as { corridor?: { window_start: string; window_end: string } | null }).corridor ?? null
+    expiresAt = coverageFor(
+      new Date(),
+      periodDays,
+      corridor ? { start: corridor.window_start, end: corridor.window_end } : null,
+    ).end
     reservedUsd = tier.max_payouts * tier.payout_usd
     payoutsRemaining = tier.max_payouts
   } else {
@@ -173,6 +195,13 @@ export async function createHedgerPaymentIntent(
       coverage_period_days: isRecurring ? periodDays : null,
       reserved_usd: reservedUsd,
       payouts_remaining: payoutsRemaining,
+      // Terms frozen at sale — settlement reads these, never the live
+      // contract/corridor/tier, so a recalibration or payout edit cannot
+      // rewrite a position already sold.
+      terms_version: SALE_TERMS_VERSION,
+      max_payouts: payoutsRemaining,
+      trigger_condition: contract.trigger_condition,
+      strike_baseline_s: (contract as { corridor?: { baseline_duration_s: number | null } | null }).corridor?.baseline_duration_s ?? null,
     })
     .select('id')
     .single()
@@ -287,17 +316,11 @@ export async function activatePositionByPaymentIntent(
   const db = createServiceClient()
 
   if (position_type === 'hedger') {
-    const { data: position, error: updateError } = await db
-      .from('hedger_positions')
-      .update({ status: 'active' })
-      .eq('id', position_id)
-      .eq('user_id', user.id)
-      .eq('status', 'pending_payment')
-      .select('tier_id, premium_paid_usd, contract_id')
-      .single()
+    // Coverage starts now, at confirmed payment (see activateHedgerPosition).
+    const position = await activateHedgerPosition(db, { positionId: position_id, userId: user.id })
 
     let contractId: string
-    if (updateError || !position) {
+    if (!position) {
       // The Stripe webhook may have won the race and already activated this
       // position — that's a success for the buyer, not a failure. It also
       // means the webhook already counted the volume, so don't count it again.
@@ -308,8 +331,8 @@ export async function activatePositionByPaymentIntent(
         .single()
 
       if (!existing || existing.user_id !== user.id || existing.status !== 'active') {
-        console.error('hedger_positions update failed:', updateError, 'position_id:', position_id, 'user_id:', user.id)
-        return { error: `Failed to activate position: ${updateError?.message ?? 'no row matched'}` }
+        console.error('hedger_positions activation failed, position_id:', position_id, 'user_id:', user.id)
+        return { error: 'Failed to activate position: no row matched' }
       }
       contractId = existing.contract_id
     } else {

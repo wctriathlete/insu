@@ -18,6 +18,8 @@ const {
   mockServiceProviderSelect,
   mockRpc,
   mockCreateNotification,
+  mockActivate,
+  mockExpireStaleCheckouts,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockTierQuery: vi.fn(),
@@ -34,7 +36,13 @@ const {
   mockServiceProviderSelect: vi.fn(),
   mockRpc: vi.fn(),
   mockCreateNotification: vi.fn(),
+  mockActivate: vi.fn(),
+  mockExpireStaleCheckouts: vi.fn(),
 }))
+
+// Covered by tests/lib/positions/*.test.ts against an in-memory DB.
+vi.mock('@/lib/positions/activate', () => ({ activateHedgerPosition: mockActivate }))
+vi.mock('@/lib/positions/checkoutExpiry', () => ({ expireStaleCheckouts: mockExpireStaleCheckouts }))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/notifications/create', () => ({ createNotification: mockCreateNotification }))
@@ -303,18 +311,50 @@ describe('createHedgerPaymentIntent', () => {
     expect(new Date(insertArg.expires_at).getTime()).toBe(new Date(mockContract.trigger_deadline).getTime())
   })
 
-  it('sets expires_at to ~now + periodDays for recurring contract (not clamped to deadline)', async () => {
+  it('previews expires_at as the end of whole-day coverage for a windowless recurring contract', async () => {
     setupMocks({ recurring: true })
     const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
-    const before = Date.now()
+    const { coverageFor } = await import('@/lib/utils/coverageWindow')
+    const before = coverageFor(new Date(), 7, null).end
     await createHedgerPaymentIntent('tier-recurring', 7)
-    const after = Date.now()
-    const posChain = mockPositionInsert()
-    const insertArg = posChain.insert.mock.calls[0][0]
-    const expiresMs = new Date(insertArg.expires_at).getTime()
-    // Should be approximately now + 7 days (within a few seconds)
-    expect(expiresMs).toBeGreaterThanOrEqual(before + 7 * 86_400_000)
-    expect(expiresMs).toBeLessThanOrEqual(after + 7 * 86_400_000 + 1000)
+    const insertArg = mockPositionInsert().insert.mock.calls[0][0]
+    // 7 full market days starting tomorrow — not clamped to the deadline
+    expect(insertArg.expires_at).toBe(before)
+  })
+
+  it('previews expires_at as the close of the T-th window for a corridor contract', async () => {
+    setupMocks({ recurring: true })
+    const corridorContract = { ...mockRecurringContract, corridor: { window_start: '07:00:00', window_end: '10:00:00' } }
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const { coverageFor } = await import('@/lib/utils/coverageWindow')
+    const expected = coverageFor(new Date(), 3, { start: '07:00:00', end: '10:00:00' }).end
+    await createHedgerPaymentIntent('tier-recurring', 3)
+    expect(mockPositionInsert().insert.mock.calls[0][0].expires_at).toBe(expected)
+  })
+
+  it('refuses a Pro (multi-payout) tier for periods under 3 days', async () => {
+    setupMocks({ recurring: true })
+    mockTierQuery.mockReturnValue(makeContractChain({ ...mockRecurringTier, max_payouts: 3 }))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-recurring', 1)
+    expect(result).toMatchObject({ code: 'periodUnavailable' })
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('freezes the terms sold on the position (trigger, strike, payout, max payouts)', async () => {
+    setupMocks({ recurring: true })
+    const corridorContract = { ...mockRecurringContract, corridor: { window_start: '07:00:00', window_end: '10:00:00', baseline_duration_s: 1800 } }
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-recurring', 7)
+    expect(mockPositionInsert().insert.mock.calls[0][0]).toMatchObject({
+      terms_version: 1,
+      max_payouts: 1,
+      payout_amount_usd: 500,
+      trigger_condition: { metric: 'aqi', threshold: 150, operator: 'gte' },
+      strike_baseline_s: 1800,
+    })
   })
 
   it('inserts reserved_usd = max_payouts * payout_usd for recurring contract', async () => {
@@ -350,6 +390,21 @@ describe('createHedgerPaymentIntent', () => {
     const posChain = mockPositionInsert()
     const insertArg = posChain.insert.mock.calls[0][0]
     expect((result as { expiresAt: string }).expiresAt).toBe(insertArg.expires_at)
+  })
+
+  it('expires this buyer\'s abandoned checkouts before counting pending ones', async () => {
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-basic')
+    expect(mockExpireStaleCheckouts).toHaveBeenCalledWith(expect.anything(), expect.anything(), { userId: 'user-1' })
+  })
+
+  it('still sells when expiring stale checkouts fails', async () => {
+    mockExpireStaleCheckouts.mockRejectedValueOnce(new Error('stripe down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-basic')
+    expect(result).toHaveProperty('clientSecret')
+    vi.mocked(console.error).mockRestore()
   })
 
   it('rejects when user has 5 or more pending_payment positions', async () => {
@@ -476,12 +531,14 @@ describe('activatePositionByPaymentIntent', () => {
   })
 
   it('activates the position and returns its id as the confirmation reference', async () => {
-    mockServiceHedgerUpdate.mockReturnValue(makeUpdateChain({ data: activatedPosition, error: null }))
+    mockActivate.mockResolvedValue({ id: 'pos-1', user_id: 'user-1', ...activatedPosition })
 
     const { activatePositionByPaymentIntent } = await import('@/lib/actions/purchase')
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ ok: true, positionId: 'pos-1' })
+    // Only the buyer's own pending position can be activated.
+    expect(mockActivate).toHaveBeenCalledWith(expect.anything(), { positionId: 'pos-1', userId: 'user-1' })
     expect(mockRpc).toHaveBeenCalledWith('increment_contract_volume', {
       p_contract_id: 'c1',
       p_amount: 240.27,
@@ -489,8 +546,8 @@ describe('activatePositionByPaymentIntent', () => {
   })
 
   it('treats a position already activated by the webhook as success, without double-counting volume', async () => {
-    // Guarded update matches no row because the Stripe webhook won the race.
-    mockServiceHedgerUpdate.mockReturnValue(makeUpdateChain({ data: null, error: { message: 'no rows' } }))
+    // No pending row matched because the Stripe webhook won the race.
+    mockActivate.mockResolvedValue(null)
     mockServiceHedgerSelect.mockReturnValue(
       makeSelectChain({ data: { status: 'active', user_id: 'user-1', contract_id: 'c1' }, error: null }),
     )
@@ -515,7 +572,7 @@ describe('activatePositionByPaymentIntent', () => {
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ error: 'Payment not confirmed (status: requires_payment_method)' })
-    expect(mockServiceHedgerUpdate).not.toHaveBeenCalled()
+    expect(mockActivate).not.toHaveBeenCalled()
   })
 
   it('reports a still-processing payment as pending without activating anything', async () => {
@@ -530,7 +587,7 @@ describe('activatePositionByPaymentIntent', () => {
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ pending: true })
-    expect(mockServiceHedgerUpdate).not.toHaveBeenCalled()
+    expect(mockActivate).not.toHaveBeenCalled()
     expect(mockRpc).not.toHaveBeenCalled()
   })
 

@@ -110,6 +110,12 @@ export function priceTenor(
 }
 
 /**
+ * Multi-payout (Pro) tiers need at least this many days: at T=1 Pro pays at
+ * most once, like Basic, while reserving max_payouts× the capital.
+ */
+export const PRO_MIN_TENOR_DAYS = 3
+
+/**
  * Is a tenor offerable without its Basic (one-touch) premium hitting the cap?
  * A tenor is available iff the loaded fair premium fits under MAX_PREMIUM_FRACTION
  * at capacity factor 1.0: LOADING_FACTOR * P(>=1 trigger in window) <= cap.
