@@ -7,6 +7,9 @@ vi.mock('@/lib/pricing/reprice', () => ({
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn(() => ({})) }))
 
+const refreshHazards = vi.fn()
+vi.mock('@/lib/pricing/v2/refresh', () => ({ refreshHazards: (...a: unknown[]) => refreshHazards(...a) }))
+
 const refreshFxRates = vi.fn()
 vi.mock('@/lib/currency/fxFeed', () => ({ refreshFxRates: (...a: unknown[]) => refreshFxRates(...a) }))
 
@@ -22,6 +25,7 @@ describe('POST /api/reprice', () => {
   beforeEach(() => {
     process.env.CRON_SECRET = 'test-secret'
     refreshFxRates.mockReset().mockResolvedValue({ stored: [], skipped: [] })
+    refreshHazards.mockReset().mockResolvedValue(16)
     vi.resetModules()
   })
 
@@ -33,7 +37,7 @@ describe('POST /api/reprice', () => {
   it('returns 200 and repriced count with correct secret', async () => {
     const res = await makeRequest('test-secret')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ repriced: 4, fx: { stored: [], skipped: [] } })
+    expect(await res.json()).toEqual({ repriced: 4, hazards: 16, fx: { stored: [], skipped: [] } })
   })
 
   it('refreshes FX rates before repricing and reports them', async () => {
@@ -44,7 +48,17 @@ describe('POST /api/reprice', () => {
     const res = await makeRequest('test-secret')
     expect(await res.json()).toEqual({
       repriced: 4,
+      hazards: 16,
       fx: { stored: ['GTQ 7.64 (2026-11-16)'], skipped: [{ currency: 'MXN', reason: 'BANXICO_TOKEN not set' }] },
     })
+  })
+
+  it('still reprices when the v2 hazard refresh fails, and says so', async () => {
+    refreshHazards.mockRejectedValueOnce(new Error('db down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await makeRequest('test-secret')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ repriced: 4, hazards: 'failed: db down' })
+    vi.restoreAllMocks()
   })
 })
