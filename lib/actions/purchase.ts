@@ -4,11 +4,12 @@ import Stripe from 'stripe'
 import { revalidatePath } from 'next/cache'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { validateProviderCapacity, validateBuyerCapacity } from '@/lib/utils/capacity'
-import { dailyHazard, priceTenor, capacityFactor, tenorAvailable } from '@/lib/pricing/derivative'
+import { dailyHazard, priceTenor, capacityFactor, tenorAvailable, PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
 import { activateHedgerPosition } from '@/lib/positions/activate'
 import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
+import { coverageFor } from '@/lib/utils/coverageWindow'
 
 /** Stable codes the UI translates (messages errors.*); `error` stays English for logs. */
 export type PurchaseErrorCode =
@@ -66,7 +67,7 @@ export async function createHedgerPaymentIntent(
 
   const { data: contract, error: contractError } = await supabase
     .from('contracts')
-    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at')
+    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end)')
     .eq('id', tier.contract_id)
     .single()
 
@@ -110,6 +111,9 @@ export async function createHedgerPaymentIntent(
 
   if (isRecurring) {
     if (!periodDays) return { error: 'Choose a protection period', code: 'choosePeriod' }
+    if (tier.max_payouts > 1 && periodDays < PRO_MIN_TENOR_DAYS) {
+      return { error: `Pro protection needs a period of ${PRO_MIN_TENOR_DAYS} days or more.`, code: 'periodUnavailable' }
+    }
     const { data: latest } = await supabase
       .from('oracle_readings')
       .select('value, trigger_met')
@@ -135,7 +139,14 @@ export async function createHedgerPaymentIntent(
     }
     const cap = capacityFactor(tier.current_capacity_usd, tier.max_capacity_usd)
     periodPremium = priceTenor(tier.payout_usd, periodDays, p, tier.max_payouts, { capacityFactor: cap }).premiumUsd
-    expiresAt = new Date(Date.now() + periodDays * 86_400_000).toISOString()
+    // Preview of the coverage this checkout buys if paid now; activation
+    // recomputes it from the actual payment time.
+    const corridor = (contract as { corridor?: { window_start: string; window_end: string } | null }).corridor ?? null
+    expiresAt = coverageFor(
+      new Date(),
+      periodDays,
+      corridor ? { start: corridor.window_start, end: corridor.window_end } : null,
+    ).end
     reservedUsd = tier.max_payouts * tier.payout_usd
     payoutsRemaining = tier.max_payouts
   } else {

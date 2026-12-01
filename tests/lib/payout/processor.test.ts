@@ -378,6 +378,16 @@ describe('processPayouts — recurring contracts', () => {
     expect(await processPayouts(db as never, fakeStripe() as never)).toBe(0)
   })
 
+  it('day-based coverage end is exclusive (no extra day at the closing midnight)', async () => {
+    // Covers Jun 15 only: local midnight Jun 15 → local midnight Jun 16.
+    const db = recurringDb(
+      [recurringPosition({ coverage_start: '2026-06-15T06:00:00.000Z', coverage_end: '2026-06-16T06:00:00.000Z', payouts_remaining: 3 })],
+      [at(day1), at(day2)],
+    )
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(1)
+    expect(db.rows('payouts')[0].trigger_day).toBe(day1)
+  })
+
   it('reads past the 1000-row response cap (no trigger day silently dropped)', async () => {
     // 1,050 triggered readings early on day1 before the purchase, then one
     // payable trigger on day3. A single capped select ordered by time never

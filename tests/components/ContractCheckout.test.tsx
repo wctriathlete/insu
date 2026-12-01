@@ -106,6 +106,11 @@ describe('ContractCheckout', () => {
     expect(screen.getByRole('button', { name: 'Proteger 7 días' })).toBeEnabled()
   })
 
+  it('says when protection starts (windowless products start tomorrow)', () => {
+    renderCheckout()
+    expect(screen.getByText(/Empieza el /)).toBeInTheDocument()
+  })
+
   it('dims Pro on a 1-day period and says why', async () => {
     renderCheckout()
     await userEvent.click(screen.getByRole('radio', { name: '1 día' }))

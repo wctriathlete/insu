@@ -3,7 +3,7 @@
 import { useMemo } from 'react'
 import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
-import { coveredWindowDays } from '@/lib/utils/coverageWindow'
+import { coverageDays } from '@/lib/utils/coverageWindow'
 import { formatShortDay, marketDayOf, money } from '@/lib/format'
 import { commuteWindowOf, contractEyebrow, contractName, windowLabel, productKind } from '@/lib/contracts/display'
 import { resolveDisplayCurrency } from '@/lib/currency/resolve'
@@ -14,8 +14,6 @@ import { StatusBadge } from '@/components/sereno/StatusBadge'
 import { DayStrip } from '@/components/sereno/DayStrip'
 import LiveCondition from '@/components/sereno/LiveCondition'
 import { useFxRates } from '@/components/currency/FxRatesProvider'
-
-const DAY_MS = 86_400_000
 
 /**
  * Owned protection (handoff §5 ProtectionCard, owned): title + window · tier,
@@ -39,9 +37,16 @@ export function ProtectionCard({
 
   // eslint-disable-next-line react-hooks/purity
   const now = useMemo(() => Date.now(), [])
-  const purchasedMs = new Date(purchased_at).getTime()
-  const expiresMs = new Date(expires_at).getTime()
-  const totalDays = position.coverage_period_days ?? Math.max(1, Math.round((expiresMs - purchasedMs) / DAY_MS))
+  // Coverage is stamped at payment; rows activated before that fall back to
+  // the checkout-to-expiry block they were sold as.
+  const coverStart = position.coverage_start ?? purchased_at
+  const coverEnd = position.coverage_end ?? expires_at
+  const window = corridor ? { start: corridor.window_start, end: corridor.window_end } : null
+  const days = coverageDays(coverStart, coverEnd, window)
+  // End is exclusive (next local midnight for day products): show the last
+  // covered day, not the instant after it.
+  const lastCovered = new Date(new Date(coverEnd).getTime() - 1)
+  const notStarted = now < new Date(coverStart).getTime()
 
   const maxPayouts = tier.max_payouts ?? 1
   const payoutsMade = position.payouts_made ?? 0
@@ -56,19 +61,13 @@ export function ProtectionCard({
           : { tone: 'info' as const, label: t('status.active') }
 
   // Day strip: corridor protections count covered windows; others count days.
-  let current = Math.min(totalDays, Math.max(1, Math.floor((now - purchasedMs) / DAY_MS) + 1))
-  let total = totalDays
-  if (corridor) {
-    const days = coveredWindowDays(purchased_at, totalDays, corridor.window_start, corridor.window_end)
-    if (days.length > 0) {
-      total = days.length
-      const today = marketDayOf(new Date(now))
-      const idx = days.findIndex((d) => d.day >= today)
-      current = idx === -1 ? total : idx + 1
-    }
-  }
+  const total = Math.max(1, days.length)
+  const idx = days.findIndex((d) => d >= marketDayOf(new Date(now)))
+  const current = idx === -1 ? total : idx + 1
   const remaining = Math.max(0, total - current)
-  const progress = corridor
+  const progress = notStarted
+    ? t('dashboard.startsOn', { date: formatShortDay(coverStart, locale) })
+    : corridor
     ? t('dashboard.dayProgress', {
         window: t(`windows.${commuteWindowOf(corridor)}Short`),
         current,
@@ -119,7 +118,7 @@ export function ProtectionCard({
         </div>
         <div>
           <dt className="text-caption text-ink-muted">{isActive ? t('dashboard.endsLabel') : t('dashboard.endedLabel')}</dt>
-          <dd className="font-display text-[26px] leading-tight text-ink">{formatShortDay(expires_at, locale)}</dd>
+          <dd className="font-display text-[26px] leading-tight text-ink">{formatShortDay(lastCovered, locale)}</dd>
         </div>
       </dl>
 

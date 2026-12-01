@@ -290,8 +290,10 @@ async function settleRecurring(
   let paid = 0
   for (const pos of positions) {
     // Same market-local bucketing as the trigger days above
+    // Coverage end is exclusive: day-based coverage ends at the next local
+    // midnight, which must not count as one more covered day.
     const windowStart = marketDay(coverageStart(pos))
-    const windowEnd = marketDay(coverageEnd(pos))
+    const windowEnd = marketDay(new Date(new Date(coverageEnd(pos)).getTime() - 1))
     let remaining = pos.payouts_remaining ?? 1
     let lastDay = pos.last_payout_date ?? null
     const startRemaining = remaining

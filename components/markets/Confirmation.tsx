@@ -1,7 +1,7 @@
 'use client'
 
 import { useLocale, useTranslations } from 'next-intl'
-import { coveredWindowDays } from '@/lib/utils/coverageWindow'
+import { coverageFor } from '@/lib/utils/coverageWindow'
 import { formatDayRange, money } from '@/lib/format'
 import { contractName, windowLabel, commuteWindowOf } from '@/lib/contracts/display'
 import type { ContractWithTiers, CoverageTier } from '@/lib/types'
@@ -18,7 +18,8 @@ interface Props {
   tier: CoverageTier
   pricePaidUsd: number
   periodDays: number | null
-  coverageStart: Date
+  /** When payment was confirmed; coverage is derived from it as on the server. */
+  paidAt: Date
   confirmation: string | null
   currency: DisplayCurrency
 }
@@ -30,7 +31,7 @@ export default function Confirmation({
   tier,
   pricePaidUsd,
   periodDays,
-  coverageStart,
+  paidAt,
   confirmation,
   currency,
 }: Props) {
@@ -41,12 +42,8 @@ export default function Confirmation({
 
   let dates: string | null = null
   if (periodDays) {
-    if (corridor) {
-      const days = coveredWindowDays(coverageStart, periodDays, corridor.window_start, corridor.window_end)
-      if (days.length > 0) dates = formatDayRange(days[0].day, days[days.length - 1].day, locale)
-    } else {
-      dates = formatDayRange(coverageStart, new Date(coverageStart.getTime() + periodDays * 86_400_000), locale)
-    }
+    const { days } = coverageFor(paidAt, periodDays, corridor ? { start: corridor.window_start, end: corridor.window_end } : null)
+    dates = formatDayRange(days[0], days[days.length - 1], locale)
   }
 
   const receive =

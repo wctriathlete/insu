@@ -72,6 +72,35 @@ describe('ProtectionCard (owned)', () => {
     expect(screen.getByText('Mañana 3 de 7 · quedan 4')).toBeInTheDocument()
   })
 
+  it('counts exactly the paid-for windows when coverage was stamped at payment', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-07T20:00:00Z')) // Nov 7, 14:00 market time
+    // Paid Nov 4 at 12:00 → 7 mornings, Nov 5–11 (07:00–10:00 local)
+    const position = makePosition({ coverage_start: '2026-11-05T13:00:00Z', coverage_end: '2026-11-11T16:00:00Z' })
+    render(<ProtectionCard position={position} displayMode="USD" />)
+    expect(screen.getByText('Mañana 3 de 7 · quedan 4')).toBeInTheDocument()
+    expect(screen.getByText('Termina').nextSibling).toHaveTextContent('11 nov')
+  })
+
+  it('says when coverage starts if it has not begun yet', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-04T18:00:00Z')) // Nov 4, 12:00 market time
+    const position = makePosition({ coverage_start: '2026-11-05T13:00:00Z', coverage_end: '2026-11-11T16:00:00Z' })
+    render(<ProtectionCard position={position} displayMode="USD" />)
+    expect(screen.getByText('Empieza el 5 nov')).toBeInTheDocument()
+  })
+
+  it('shows the last covered day, not the closing midnight, for day products', () => {
+    // Day product covering Nov 5–11: ends at local midnight starting Nov 12
+    const position = makePosition({
+      contract: { ...makePosition().contract, corridor: null, trigger_type: 'flood' },
+      coverage_start: '2026-11-05T06:00:00Z',
+      coverage_end: '2026-11-12T06:00:00Z',
+    })
+    render(<ProtectionCard position={position} displayMode="USD" />)
+    expect(screen.getByText('Termina').nextSibling).toHaveTextContent('11 nov')
+  })
+
   it('shows the live reading against the payout line', () => {
     const position = makePosition({
       latest_reading: {

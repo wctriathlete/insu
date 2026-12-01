@@ -311,18 +311,35 @@ describe('createHedgerPaymentIntent', () => {
     expect(new Date(insertArg.expires_at).getTime()).toBe(new Date(mockContract.trigger_deadline).getTime())
   })
 
-  it('sets expires_at to ~now + periodDays for recurring contract (not clamped to deadline)', async () => {
+  it('previews expires_at as the end of whole-day coverage for a windowless recurring contract', async () => {
     setupMocks({ recurring: true })
     const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
-    const before = Date.now()
+    const { coverageFor } = await import('@/lib/utils/coverageWindow')
+    const before = coverageFor(new Date(), 7, null).end
     await createHedgerPaymentIntent('tier-recurring', 7)
-    const after = Date.now()
-    const posChain = mockPositionInsert()
-    const insertArg = posChain.insert.mock.calls[0][0]
-    const expiresMs = new Date(insertArg.expires_at).getTime()
-    // Should be approximately now + 7 days (within a few seconds)
-    expect(expiresMs).toBeGreaterThanOrEqual(before + 7 * 86_400_000)
-    expect(expiresMs).toBeLessThanOrEqual(after + 7 * 86_400_000 + 1000)
+    const insertArg = mockPositionInsert().insert.mock.calls[0][0]
+    // 7 full market days starting tomorrow — not clamped to the deadline
+    expect(insertArg.expires_at).toBe(before)
+  })
+
+  it('previews expires_at as the close of the T-th window for a corridor contract', async () => {
+    setupMocks({ recurring: true })
+    const corridorContract = { ...mockRecurringContract, corridor: { window_start: '07:00:00', window_end: '10:00:00' } }
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const { coverageFor } = await import('@/lib/utils/coverageWindow')
+    const expected = coverageFor(new Date(), 3, { start: '07:00:00', end: '10:00:00' }).end
+    await createHedgerPaymentIntent('tier-recurring', 3)
+    expect(mockPositionInsert().insert.mock.calls[0][0].expires_at).toBe(expected)
+  })
+
+  it('refuses a Pro (multi-payout) tier for periods under 3 days', async () => {
+    setupMocks({ recurring: true })
+    mockTierQuery.mockReturnValue(makeContractChain({ ...mockRecurringTier, max_payouts: 3 }))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-recurring', 1)
+    expect(result).toMatchObject({ code: 'periodUnavailable' })
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
   })
 
   it('inserts reserved_usd = max_payouts * payout_usd for recurring contract', async () => {

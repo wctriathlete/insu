@@ -4,8 +4,10 @@ import { FakeDb } from '../../helpers/fakeDb'
 
 const paidAt = new Date('2026-12-01T15:00:00.000Z')
 
-function db(overrides: Record<string, unknown> = {}) {
+function db(overrides: Record<string, unknown> = {}, contract: Record<string, unknown> = { id: 'c1', corridor_id: null }) {
   return new FakeDb({
+    contracts: [contract],
+    corridors: [{ id: 'cor-am', window_start: '07:00:00', window_end: '10:00:00' }],
     hedger_positions: [{
       id: 'pos-1',
       user_id: 'user-1',
@@ -23,17 +25,34 @@ function db(overrides: Record<string, unknown> = {}) {
 }
 
 describe('activateHedgerPosition', () => {
-  it('activates and starts coverage at payment, not at checkout start', async () => {
+  it('activates and anchors coverage to payment, not checkout start (day product: 7 days from tomorrow)', async () => {
+    // Paid 09:00 local Dec 1 → Dec 2 00:00 local .. Dec 9 00:00 local
     const d = db()
     const activated = await activateHedgerPosition(d as never, { positionId: 'pos-1', userId: 'user-1', paidAt })
     expect(activated).toMatchObject({ id: 'pos-1', contract_id: 'c1', premium_paid_usd: 12 })
     expect(d.rows('hedger_positions')[0]).toMatchObject({
       status: 'active',
-      coverage_start: '2026-12-01T15:00:00.000Z',
-      coverage_end: '2026-12-08T15:00:00.000Z',
-      expires_at: '2026-12-08T15:00:00.000Z',
+      coverage_start: '2026-12-02T06:00:00.000Z',
+      coverage_end: '2026-12-09T06:00:00.000Z',
+      expires_at: '2026-12-09T06:00:00.000Z',
       purchased_at: '2026-12-01T14:50:00.000Z',
     })
+  })
+
+  it('corridor product paid mid-window covers the next T windows', async () => {
+    // 09:00 local is inside the 07–10 window → starts Dec 2 07:00 local
+    const d = db({ coverage_period_days: 2 }, { id: 'c1', corridor_id: 'cor-am' })
+    await activateHedgerPosition(d as never, { positionId: 'pos-1', paidAt })
+    expect(d.rows('hedger_positions')[0]).toMatchObject({
+      coverage_start: '2026-12-02T13:00:00.000Z',
+      coverage_end: '2026-12-03T16:00:00.000Z',
+    })
+  })
+
+  it('refuses to activate a corridor product whose corridor is missing', async () => {
+    const d = db({}, { id: 'c1', corridor_id: 'cor-gone' })
+    await expect(activateHedgerPosition(d as never, { positionId: 'pos-1', paidAt })).rejects.toThrow('cor-gone')
+    expect(d.rows('hedger_positions')[0].status).toBe('pending_payment')
   })
 
   it('keeps the contract deadline as coverage end for one-time contracts', async () => {

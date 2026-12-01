@@ -5,10 +5,10 @@ import { useRouter } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { quoteTiers } from '@/lib/pricing/quote'
 import { availablePeriods, periodMenuForContract } from '@/lib/pricing/tenors'
-import { dailyHazard } from '@/lib/pricing/derivative'
+import { dailyHazard, PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
 import { resolveDisplayCurrency, localCurrencyForCountry } from '@/lib/currency/resolve'
-import { coveredWindowDays } from '@/lib/utils/coverageWindow'
-import { formatDayRange, money } from '@/lib/format'
+import { coverageFor } from '@/lib/utils/coverageWindow'
+import { formatDayRange, formatShortDay, formatTime, money } from '@/lib/format'
 import { formatMoney } from '@/lib/utils'
 import { createHedgerPaymentIntent, activatePositionByPaymentIntent } from '@/lib/actions/purchase'
 import { toggleLaunchInterest } from '@/lib/actions/launch-interest'
@@ -112,7 +112,7 @@ export default function ContractCheckout({
     : Object.fromEntries(contract.coverage_tiers.map((tier) => [tier.id, tier.premium_usd]))
   // Same rule as the server (createHedgerPaymentIntent): the pool must back every payout the tier can make.
   const hasRoom = (tier: (typeof tiers)[number]) => tier.current_capacity_usd >= tier.payout_usd * tier.max_payouts
-  const proLocked = (tier: (typeof tiers)[number]) => isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) <= 1
+  const proLocked = (tier: (typeof tiers)[number]) => isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS
   const selectable = tiers.filter((tier) => hasRoom(tier) && !proLocked(tier))
   const noRoom = tiers.every((tier) => !hasRoom(tier))
 
@@ -157,20 +157,22 @@ export default function ContractCheckout({
   // ---- dates ----------------------------------------------------------------
   const dates = useMemo(() => {
     if (!isRecurring || !periodDays) return null
-    const start = new Date()
-    if (corridor) {
-      const days = coveredWindowDays(start, periodDays, corridor.window_start, corridor.window_end)
-      if (days.length === 0) return null
-      return formatDayRange(days[0].day, days[days.length - 1].day, locale)
-    }
-    return formatDayRange(start, new Date(start.getTime() + periodDays * 86_400_000), locale)
-  }, [isRecurring, periodDays, corridor, locale])
+    // Same rule the server stamps at payment: corridors start at the next
+    // window opening ≥60 min away; other products start tomorrow.
+    const { start, days } = coverageFor(new Date(), periodDays, corridor ? { start: corridor.window_start, end: corridor.window_end } : null)
+    // Say when it begins: a buyer in today's jam is protected from the next
+    // window, not the one in progress.
+    const starts = corridor
+      ? t('detail.startsAt', { date: formatShortDay(start, locale), time: formatTime(start, locale) })
+      : t('detail.startsOn', { date: formatShortDay(start, locale) })
+    return `${starts} · ${formatDayRange(days[0], days[days.length - 1], locale)}`
+  }, [isRecurring, periodDays, corridor, locale, t])
 
   // ---- payment --------------------------------------------------------------
   const [step, setStep] = useState<Step>('choose')
   const [clientSecret, setClientSecret] = useState<string | null>(null)
-  const [expiresAt, setExpiresAt] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<string | null>(null)
+  const [paidAt, setPaidAt] = useState<Date | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -195,7 +197,6 @@ export default function ContractCheckout({
         return
       }
       setClientSecret(result.clientSecret)
-      setExpiresAt(result.expiresAt)
       setStep('pay')
     } catch {
       setError(t('common.genericError'))
@@ -228,6 +229,7 @@ export default function ContractCheckout({
         return
       }
       setConfirmation(result.positionId.slice(0, 8).toUpperCase())
+      setPaidAt(new Date())
     } catch (err) {
       console.error('Activation threw:', err)
     }
@@ -238,7 +240,6 @@ export default function ContractCheckout({
   function resetChoice() {
     setStep('choose')
     setClientSecret(null)
-    setExpiresAt(null)
     setError(null)
   }
 
@@ -250,7 +251,7 @@ export default function ContractCheckout({
         tier={tier}
         pricePaidUsd={price}
         periodDays={isRecurring ? periodDays : null}
-        coverageStart={expiresAt && periodDays ? new Date(new Date(expiresAt).getTime() - periodDays * 86_400_000) : new Date()}
+        paidAt={paidAt ?? new Date()}
         confirmation={confirmation}
         currency={currency}
       />

@@ -1,9 +1,9 @@
+import { coverageFor } from '@/lib/utils/coverageWindow'
+
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from: (table: string) => any
 }
-
-const DAY_MS = 86_400_000
 
 export interface ActivatedHedgerPosition {
   id: string
@@ -15,24 +15,46 @@ export interface ActivatedHedgerPosition {
 
 interface PendingPosition {
   id: string
+  contract_id: string
   expires_at: string
   coverage_period_days: number | null
 }
 
+type Window = { start: string; end: string } | null
+
 /**
- * Coverage a position gets once its payment is confirmed. It starts at
- * payment, not at checkout start: the row (and purchased_at) is created when
+ * Coverage a position gets once its payment is confirmed. It is anchored to
+ * payment, not checkout start: the row (and purchased_at) is created when
  * checkout opens, so a buyer could open checkout before a trigger, wait, and
- * pay after it — a free option the purchase-time gate never saw.
+ * pay after it — a free option the purchase-time gate never saw. Recurring
+ * positions then cover whole windows/days per coverageFor.
  */
 export function coverageAfterPayment(
   pending: PendingPosition,
   paidAt: Date,
+  window: Window,
 ): { start: string; end: string } {
-  const start = paidAt.toISOString()
-  // One-time contracts run to the contract deadline already stored at checkout.
-  if (!pending.coverage_period_days) return { start, end: pending.expires_at }
-  return { start, end: new Date(paidAt.getTime() + pending.coverage_period_days * DAY_MS).toISOString() }
+  // One-time contracts run from payment to the deadline stored at checkout.
+  if (!pending.coverage_period_days) return { start: paidAt.toISOString(), end: pending.expires_at }
+  const { start, end } = coverageFor(paidAt, pending.coverage_period_days, window)
+  return { start, end }
+}
+
+/** The corridor rush-hour window of a contract, or null if it has none. */
+async function contractWindow(db: DbClient, contractId: string): Promise<Window> {
+  const { data: contract } = await db.from('contracts').select('corridor_id').eq('id', contractId).maybeSingle()
+  const corridorId = (contract as { corridor_id?: string | null } | null)?.corridor_id
+  if (!corridorId) return null
+  const { data: corridor, error } = await db
+    .from('corridors')
+    .select('window_start, window_end')
+    .eq('id', corridorId)
+    .single()
+  // Never fall back to day coverage for a corridor product — that would
+  // cover the jam in progress.
+  if (error || !corridor) throw new Error(`Corridor ${corridorId} not found for contract ${contractId}`)
+  const c = corridor as { window_start: string; window_end: string }
+  return { start: c.window_start, end: c.window_end }
 }
 
 /**
@@ -48,7 +70,7 @@ export async function activateHedgerPosition(
 ): Promise<ActivatedHedgerPosition | null> {
   let pendingQuery = db
     .from('hedger_positions')
-    .select('id, expires_at, coverage_period_days')
+    .select('id, contract_id, expires_at, coverage_period_days')
     .eq('id', opts.positionId)
     .eq('status', 'pending_payment')
   if (opts.userId) pendingQuery = pendingQuery.eq('user_id', opts.userId)
@@ -56,7 +78,9 @@ export async function activateHedgerPosition(
   const { data: pending } = await pendingQuery.maybeSingle()
   if (!pending) return null
 
-  const { start, end } = coverageAfterPayment(pending as PendingPosition, opts.paidAt ?? new Date())
+  const row = pending as PendingPosition
+  const window = row.coverage_period_days ? await contractWindow(db, row.contract_id) : null
+  const { start, end } = coverageAfterPayment(row, opts.paidAt ?? new Date(), window)
   const { data, error } = await db
     .from('hedger_positions')
     .update({ status: 'active', coverage_start: start, coverage_end: end, expires_at: end })
