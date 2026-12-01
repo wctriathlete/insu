@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/payout/processor', () => ({
-  processPayouts: vi.fn().mockResolvedValue(2),
-  expireContracts: vi.fn().mockResolvedValue(1),
+  runSettlement: vi.fn().mockResolvedValue({ paid: 2, expired: 1 }),
 }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: vi.fn().mockReturnValue({}),

@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import type { Contract, HedgerPosition, ProviderPosition } from '@/lib/types'
 import { createNotification } from '@/lib/notifications/create'
-import { marketDay } from '@/lib/utils/marketDay'
+import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
 
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -25,57 +25,124 @@ function getClient(): DbClient {
   )
 }
 
+/** PostgREST returns at most this many rows per response. */
+const PAGE_SIZE = 1000
+
+/**
+ * Read every row a query matches, one page at a time. A bare select is capped
+ * at PAGE_SIZE rows, and with no ORDER the cap drops arbitrary rows — the
+ * unbounded trigger query lost trigger days silently once history passed
+ * 1000 triggered readings. `build` must apply a total order (end on `id`).
+ */
+async function fetchAll<T>(build: () => any): Promise<T[]> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const out: T[] = []
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await build().range(from, from + PAGE_SIZE - 1)
+    if (error) throw new Error(error.message)
+    const rows = (data ?? []) as T[]
+    out.push(...rows)
+    if (rows.length < PAGE_SIZE) return out
+  }
+}
+
+interface TriggerReading {
+  id: string
+  read_at: string
+}
+
+/** What one settlement run looked at and did — persisted to settlement_runs. */
+export interface SettlementStats {
+  paid: number
+  readingsScanned: number
+  triggerReadingIds: string[]
+}
+
+export function newSettlementStats(): SettlementStats {
+  return { paid: 0, readingsScanned: 0, triggerReadingIds: [] }
+}
+
 export async function processPayouts(
   db: DbClient = getClient(),
   stripe: StripeClient,
+  stats: SettlementStats = newSettlementStats(),
 ): Promise<number> {
-  const { data: triggeredReadings } = await db
-    .from('oracle_readings')
-    .select('contract_id, read_at')
-    .eq('trigger_met', true)
+  // Start from what can be paid — active positions — and read only the
+  // readings that could pay them, instead of every trigger ever recorded.
+  const positions = await fetchAll<HedgerPosition>(() => db
+    .from('hedger_positions')
+    .select('*')
+    .eq('status', 'active')
+    .order('id'))
+  if (positions.length === 0) return 0
 
-  if (!triggeredReadings || triggeredReadings.length === 0) return 0
-
-  // Build map of contractId → earliest trigger timestamp (for one-time contracts)
-  const triggerMap = new Map<string, string>()
-  // Build map of contractId → (market-local trigger-day → earliest read_at that
-  // day), so recurring settlement can tell whether a same-day purchase preceded
-  // the trigger. Days are bucketed in market-local time, NOT UTC: an evening
-  // window (23:00–02:00 UTC) straddles UTC midnight and would otherwise count
-  // one rush hour as two payable days.
-  const triggerDaysByContract = new Map<string, Map<string, string>>()
-  for (const r of triggeredReadings as Array<{ contract_id: string; read_at: string }>) {
-    const existing = triggerMap.get(r.contract_id)
-    if (!existing || new Date(r.read_at) < new Date(existing)) {
-      triggerMap.set(r.contract_id, r.read_at)
-    }
-    const day = marketDay(r.read_at)
-    const days = triggerDaysByContract.get(r.contract_id) ?? new Map<string, string>()
-    const prev = days.get(day)
-    if (!prev || new Date(r.read_at) < new Date(prev)) days.set(day, r.read_at)
-    triggerDaysByContract.set(r.contract_id, days)
+  const positionsByContract = new Map<string, HedgerPosition[]>()
+  for (const pos of positions) {
+    const list = positionsByContract.get(pos.contract_id) ?? []
+    list.push(pos)
+    positionsByContract.set(pos.contract_id, list)
   }
 
-  const contractIds = Array.from(triggerMap.keys())
-
-  const { data: contracts } = await db
+  const { data: contracts, error: contractsError } = await db
     .from('contracts')
     .select('*')
-    .in('id', contractIds)
+    .in('id', [...positionsByContract.keys()])
     .eq('status', 'active')
     .is('settled_outcome', null)
-
+  if (contractsError) throw new Error(`Failed to load contracts: ${contractsError.message}`)
   if (!contracts || contracts.length === 0) return 0
 
   let total = 0
   for (const contract of contracts as Contract[]) {
+    const contractPositions = positionsByContract.get(contract.id) ?? []
     if (contract.is_recurring) {
-      total += await settleRecurring(db, stripe, contract, triggerDaysByContract.get(contract.id) ?? new Map())
+      // From the start of the earliest position's market day: a same-day
+      // trigger that fired just before a purchase must still be seen, or a
+      // later reading that day would look like the day's first trigger.
+      const earliest = contractPositions
+        .map((p) => p.purchased_at)
+        .reduce((a, b) => (new Date(a) < new Date(b) ? a : b))
+      const since = marketDayStartUtc(marketDay(earliest))
+      const readings = await fetchAll<TriggerReading>(() => db
+        .from('oracle_readings')
+        .select('id, read_at')
+        .eq('contract_id', contract.id)
+        .eq('trigger_met', true)
+        .gte('read_at', since)
+        .order('read_at')
+        .order('id'))
+      stats.readingsScanned += readings.length
+      // Market-local trigger-day → earliest trigger reading that day, so a
+      // same-day purchase can be checked against when the trigger fired. Days
+      // are bucketed in market-local time, NOT UTC: an evening window
+      // (23:00–02:00 UTC) straddles UTC midnight and would otherwise count one
+      // rush hour as two payable days.
+      const triggerDays = new Map<string, TriggerReading>()
+      for (const r of readings) {
+        const day = marketDay(r.read_at)
+        if (!triggerDays.has(day)) triggerDays.set(day, r)
+      }
+      total += await settleRecurring(db, stripe, contract, contractPositions, triggerDays, stats)
     } else {
-      const triggerReadAt = triggerMap.get(contract.id) ?? new Date().toISOString()
-      total += await settleContract(db, stripe, contract, triggerReadAt)
+      // One-time contracts settle on their FIRST trigger ever; positions
+      // bought after it never covered the event.
+      const { data: first, error } = await db
+        .from('oracle_readings')
+        .select('id, read_at')
+        .eq('contract_id', contract.id)
+        .eq('trigger_met', true)
+        .order('read_at')
+        .order('id')
+        .limit(1)
+      if (error) throw new Error(`Failed to load trigger for ${contract.id}: ${error.message}`)
+      const trigger = (first ?? [])[0] as TriggerReading | undefined
+      if (!trigger) continue
+      stats.readingsScanned += 1
+      const paid = await settleContract(db, stripe, contract, contractPositions, trigger.read_at)
+      if (paid > 0) stats.triggerReadingIds.push(trigger.id)
+      total += paid
     }
   }
+  stats.paid += total
   return total
 }
 
@@ -83,22 +150,17 @@ async function settleContract(
   db: DbClient,
   stripe: StripeClient,
   contract: Contract,
+  positions: HedgerPosition[],
   triggerReadAt: string,
 ): Promise<number> {
-  const { data: positions } = await db
-    .from('hedger_positions')
-    .select('*')
-    .eq('contract_id', contract.id)
-    .eq('status', 'active')
-
   // No buyers → nothing to pay out. Leave the contract live rather than
   // auto-settling it (settling a zero-position contract just removes a buyable
   // market for no reason).
-  if (!positions || positions.length === 0) return 0
+  if (positions.length === 0) return 0
 
   // Skip positions purchased after the trigger fired (they never covered the
   // event) and positions whose coverage window closed before the trigger fired
-  const eligiblePositions = (positions as HedgerPosition[]).filter((pos) =>
+  const eligiblePositions = positions.filter((pos) =>
     new Date(pos.purchased_at) <= new Date(triggerReadAt) &&
     (!pos.coverage_period_days ||
       new Date(pos.expires_at) >= new Date(triggerReadAt)),
@@ -216,18 +278,13 @@ async function settleRecurring(
   db: DbClient,
   stripe: StripeClient,
   contract: Contract,
-  triggerDays: Map<string, string>,
+  positions: HedgerPosition[],
+  triggerDays: Map<string, TriggerReading>,
+  stats: SettlementStats,
 ): Promise<number> {
-  const { data: positions } = await db
-    .from('hedger_positions')
-    .select('*')
-    .eq('contract_id', contract.id)
-    .eq('status', 'active')
-  if (!positions || positions.length === 0) return 0
-
   const days = [...triggerDays.keys()].sort()
   let paid = 0
-  for (const pos of positions as HedgerPosition[]) {
+  for (const pos of positions) {
     // Same market-local bucketing as the trigger days above
     const windowStart = marketDay(pos.purchased_at)
     const windowEnd = marketDay(pos.expires_at)
@@ -241,11 +298,12 @@ async function settleRecurring(
       // A trigger that fired before this position was purchased is not a
       // covered event — without this, buying after the day's trigger still
       // collects at the next settlement run
-      const firstTriggerAt = triggerDays.get(day)
-      if (firstTriggerAt && new Date(firstTriggerAt) < new Date(pos.purchased_at)) continue
+      const firstTrigger = triggerDays.get(day)!
+      if (new Date(firstTrigger.read_at) < new Date(pos.purchased_at)) continue
       const amount = await payoutOnce(db, stripe, contract.id, pos, day)
       if (amount > 0) {
         paid++
+        stats.triggerReadingIds.push(firstTrigger.id)
         remaining--
         lastDay = day
         await createNotification(db, {
@@ -456,4 +514,40 @@ export async function expireContracts(db: DbClient = getClient()): Promise<numbe
     .lt('expires_at', now)
 
   return expiredCount
+}
+
+/**
+ * One settlement run: payouts, THEN expiry, then a settlement_runs row.
+ *
+ * Expiry runs strictly after payouts: run in parallel, whichever finished
+ * first decided whether a position's last covered day paid. If payouts throw,
+ * expiry is skipped so positions stay active for the next run to pay.
+ */
+export async function runSettlement(
+  db: DbClient,
+  stripe: StripeClient,
+): Promise<{ paid: number; expired: number }> {
+  const startedAt = new Date().toISOString()
+  const stats = newSettlementStats()
+  let expired = 0
+  let failure: string | null = null
+  try {
+    await processPayouts(db, stripe, stats)
+    expired = await expireContracts(db)
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err)
+  }
+
+  const { error } = await db.from('settlement_runs').insert({
+    started_at: startedAt,
+    finished_at: new Date().toISOString(),
+    readings_scanned: stats.readingsScanned,
+    trigger_reading_ids: stats.triggerReadingIds,
+    payouts_made: stats.paid,
+    contracts_expired: expired,
+    error: failure,
+  })
+  if (error) console.error('Failed to record settlement run', error)
+  if (failure) throw new Error(failure)
+  return { paid: stats.paid, expired }
 }
