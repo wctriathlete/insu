@@ -8,7 +8,7 @@ import type { Locale } from '@/i18n/config'
 import { ProductIcon } from '@/components/sereno/ProductIcon'
 import { StatusBadge } from '@/components/sereno/StatusBadge'
 
-/** Muy pronto teaser: name and place, never a price. */
+/** Muy pronto / En calibración teaser: name and place, never a price. */
 export default function ComingSoonCard({ contract }: { contract: ContractWithTiers }) {
   const t = useTranslations()
   const locale = useLocale() as Locale
@@ -22,7 +22,7 @@ export default function ComingSoonCard({ contract }: { contract: ContractWithTie
         <p className="text-body-s font-bold text-ink">{contractName(contract, locale, t)}</p>
         <p className="text-caption text-ink-muted">{cityLabel(contract, t)}</p>
       </div>
-      <StatusBadge tone="neutral">{t('status.soon')}</StatusBadge>
+      <StatusBadge tone="neutral">{t(contract.launch_stage === 'calibrating' ? 'status.calibrating' : 'status.soon')}</StatusBadge>
     </Link>
   )
 }

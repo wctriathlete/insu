@@ -11,13 +11,15 @@ import { activateHedgerPosition } from '@/lib/positions/activate'
 import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
 import { coverageFor } from '@/lib/utils/coverageWindow'
 import { SALE_TERMS_VERSION } from '@/lib/positions/terms'
+import { isLive } from '@/lib/launch'
+import { sourceIsDark, tierSuspended } from '@/lib/contracts/saleGate'
 
 /** Stable codes the UI translates (messages errors.*); `error` stays English for logs. */
 export type PurchaseErrorCode =
   | 'signInToBuy' | 'signInToProvide' | 'verifyPending' | 'tooManyPending' | 'tierNotFound'
   | 'contractNotFound' | 'noCapital' | 'capacityTooLow' | 'triggeredToday' | 'closed'
   | 'choosePeriod' | 'triggerActive' | 'periodUnavailable' | 'payment' | 'position'
-  | 'minDeposit' | 'poolFull' | 'maxDeposit'
+  | 'minDeposit' | 'poolFull' | 'maxDeposit' | 'sourcePaused' | 'tierPaused'
 
 export type PurchaseError = { error: string; code: PurchaseErrorCode }
 
@@ -68,7 +70,7 @@ export async function createHedgerPaymentIntent(
 
   const { data: contract, error: contractError } = await supabase
     .from('contracts')
-    .select('id, status, launch_stage, is_recurring, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end, baseline_duration_s)')
+    .select('id, status, launch_stage, is_recurring, trigger_type, trigger_condition, trigger_deadline, created_at, corridor:corridors(window_start, window_end, baseline_duration_s)')
     .eq('id', tier.contract_id)
     .single()
 
@@ -77,8 +79,12 @@ export async function createHedgerPaymentIntent(
   // Only live, open contracts are buyable. The market page already hides
   // coming-soon and closed contracts, but tier ids are publicly readable, so
   // this action must refuse them too.
-  if (contract.status !== 'active' || contract.launch_stage === 'coming_soon') {
+  if (contract.status !== 'active' || !isLive(contract)) {
     return { error: 'This protection is no longer open', code: 'closed' }
+  }
+
+  if (tierSuspended(contract.trigger_type, tier.max_payouts)) {
+    return { error: 'This option is paused while we recalibrate it.', code: 'tierPaused' }
   }
 
   const isRecurring = contract.is_recurring
@@ -117,12 +123,16 @@ export async function createHedgerPaymentIntent(
     }
     const { data: latest } = await supabase
       .from('oracle_readings')
-      .select('value, trigger_met')
+      .select('value, trigger_met, read_at')
       .eq('contract_id', contract.id)
       .order('read_at', { ascending: false })
       .limit(1)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const reading = (latest?.[0] ?? null) as any
+    // A dark source can neither price the hazard nor settle honestly.
+    if (sourceIsDark(contract, reading?.read_at)) {
+      return { error: 'Paused: this protection\'s data source has stopped updating.', code: 'sourcePaused' }
+    }
     // Covers the cross-UTC-midnight gap the day-scoped gate above misses:
     // an active window can straddle 00:00 UTC, so the latest reading may
     // still show a live trigger before any reading lands on the new UTC day
@@ -236,6 +246,17 @@ export async function createProviderPaymentIntent(
     .single()
 
   if (tierError || !tier) return { error: 'Protection tier not found', code: 'tierNotFound' }
+
+  // Tier ids are publicly readable: refuse deposits into a pool that is not
+  // on sale (coming soon, calibrating, closed).
+  const { data: poolContract } = await supabase
+    .from('contracts')
+    .select('status, launch_stage')
+    .eq('id', tier.contract_id)
+    .single()
+  if (!poolContract || poolContract.status !== 'active' || !isLive(poolContract)) {
+    return { error: 'This protection is no longer open', code: 'closed' }
+  }
 
   const capacityError = validateProviderCapacity(tier.max_capacity_usd, tier.current_capacity_usd, amountUsd)
   if (capacityError) {
@@ -407,7 +428,7 @@ async function notifyCapacityWatchers(db: any, contractId: string): Promise<void
       .select('title, launch_stage')
       .eq('id', contractId)
       .single()
-    if (!contract || contract.launch_stage === 'coming_soon') return
+    if (!contract || !isLive(contract)) return
 
     // Only announce room once some tier can actually back a purchase again.
     const { data: tiers } = await db

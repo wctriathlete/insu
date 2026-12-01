@@ -44,7 +44,13 @@ function tier(over: Partial<CoverageTier>): CoverageTier {
   }
 }
 
-function bundle(tiers: CoverageTier[] = [tier({}), tier({ id: 'pro', name: 'premium', max_payouts: 3 })]): DetailBundle {
+// A fresh reading: with no reading at all the source counts as dark (paused).
+const freshReading = () => ({ value: { rain_1h_mm: 0 }, read_at: new Date().toISOString(), source: 'openweathermap', trigger_met: false })
+
+function bundle(
+  tiers: CoverageTier[] = [tier({}), tier({ id: 'pro', name: 'premium', max_payouts: 3 })],
+  latestReading: DetailBundle['latestReading'] = freshReading() as DetailBundle['latestReading'],
+): DetailBundle {
   const contract = {
     id: 'c1',
     slug: 'flood-heavy-rain-cdmx',
@@ -71,7 +77,7 @@ function bundle(tiers: CoverageTier[] = [tier({}), tier({ id: 'pro', name: 'prem
     corridor: null,
     pricing_history: [],
   } as unknown as ContractDetailData
-  return { slug: contract.slug, contract, latestReading: null, metricSeries: [] }
+  return { slug: contract.slug, contract, latestReading, metricSeries: [] }
 }
 
 function renderCheckout(b = bundle(), userId: string | null = 'user-1') {
@@ -109,6 +115,13 @@ describe('ContractCheckout', () => {
   it('says when protection starts (windowless products start tomorrow)', () => {
     renderCheckout()
     expect(screen.getByText(/Empieza el /)).toBeInTheDocument()
+  })
+
+  it('pauses buying and says why when the data source has gone dark', () => {
+    const stale = { ...freshReading(), read_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }
+    renderCheckout(bundle(undefined, stale as DetailBundle['latestReading']))
+    expect(screen.getByText(/el dato de esta protección dejó de actualizarse/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Proteger/ })).toBeDisabled()
   })
 
   it('dims Pro on a 1-day period and says why', async () => {

@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { quoteTiers } from '@/lib/pricing/quote'
 import { availablePeriods, periodMenuForContract } from '@/lib/pricing/tenors'
 import { dailyHazard, PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
+import { sourceIsDark, tierSuspended } from '@/lib/contracts/saleGate'
 import { resolveDisplayCurrency, localCurrencyForCountry } from '@/lib/currency/resolve'
 import { coverageFor } from '@/lib/utils/coverageWindow'
 import { formatDayRange, formatShortDay, formatTime, money } from '@/lib/format'
@@ -112,7 +113,9 @@ export default function ContractCheckout({
     : Object.fromEntries(contract.coverage_tiers.map((tier) => [tier.id, tier.premium_usd]))
   // Same rule as the server (createHedgerPaymentIntent): the pool must back every payout the tier can make.
   const hasRoom = (tier: (typeof tiers)[number]) => tier.current_capacity_usd >= tier.payout_usd * tier.max_payouts
-  const proLocked = (tier: (typeof tiers)[number]) => isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS
+  const paused = (tier: (typeof tiers)[number]) => tierSuspended(contract.trigger_type, tier.max_payouts)
+  const proLocked = (tier: (typeof tiers)[number]) =>
+    paused(tier) || (isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS)
   const selectable = tiers.filter((tier) => hasRoom(tier) && !proLocked(tier))
   const noRoom = tiers.every((tier) => !hasRoom(tier))
 
@@ -135,7 +138,7 @@ export default function ContractCheckout({
           : t('tiers.basicExplain', { payout }),
       price: money(quotes[x.id], currency, fx),
       disabled: locked || !hasRoom(x),
-      note: locked ? t('tiers.proLocked') : !hasRoom(x) && !noRoom ? t('detail.noCapacityTitle') : undefined,
+      note: paused(x) ? t('tiers.proPaused') : locked ? t('tiers.proLocked') : !hasRoom(x) && !noRoom ? t('detail.noCapacityTitle') : undefined,
     }
   })
 
@@ -143,6 +146,8 @@ export default function ContractCheckout({
   const view = conditionView(contract, latestReading)
   // Mirrors the server gate in createHedgerPaymentIntent (latest reading crossed).
   const triggerActive = Boolean(latestReading?.trigger_met)
+  // Mirrors the server's sale gate on a dark source.
+  const sourcePaused = isRecurring && sourceIsDark(contract, latestReading?.read_at)
   const toDisplay = (v: number) =>
     kind === 'traffic' && corridor?.baseline_duration_s ? (corridor.baseline_duration_s * (1 + v / 100)) / 60 : v
   const historySeries = metricSeries.map((p) => ({ date: p.date, value: toDisplay(p.value) }))
@@ -273,7 +278,7 @@ export default function ContractCheckout({
           ? t('common.approx', { amount: money(price, localCurrency, fx) })
           : null
   const caption = [t('common.chargedInUsd'), approx, dates].filter(Boolean).join(' · ')
-  const canBuy = isOpen && !noRoom && !triggerActive && tier != null && (!isRecurring || periodDays != null)
+  const canBuy = isOpen && !noRoom && !triggerActive && !sourcePaused && tier != null && (!isRecurring || periodDays != null)
 
   return (
     <main className="mx-auto w-full max-w-[1100px] px-5 pb-10 pt-5 md:px-6 md:pt-8">
@@ -384,6 +389,7 @@ export default function ContractCheckout({
               caption={caption}
             >
               {error && <Alert tone="danger">{error}</Alert>}
+              {sourcePaused && <Alert tone="caution">{t('detail.sourcePaused')}</Alert>}
               {triggerActive && <Alert tone="caution">{t('detail.triggerActive')}</Alert>}
 
               {pending ? (

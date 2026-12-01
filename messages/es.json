@@ -95,6 +95,7 @@
     "proName": "Pro",
     "basicExplain": "Recibes {payout} el primer día malo",
     "proExplain": "Hasta {total} en total, {payout} por día",
+    "proPaused": "Pro está en calibración por ahora.",
     "proLocked": "Pro está disponible para periodos de 3 días o más.",
     "groupLabel": "¿Cuántas veces quieres que te pague?"
   },
@@ -115,6 +116,7 @@
     "backed": "Respaldado",
     "payments": "{count, plural, one {# pago} other {# pagos}}",
     "ended": "Terminada",
+    "calibrating": "En calibración",
     "soon": "Muy pronto",
     "declined": "Rechazado",
     "active": "Activa",
@@ -219,6 +221,7 @@
     "hideHistory": "Ocultar historial",
     "mapLabel": "Mapa de la ruta {route}",
     "pickTier": "Elige cuántas veces quieres que te pague.",
+    "sourcePaused": "Pausada: el dato de esta protección dejó de actualizarse. Volverá en cuanto se reanude.",
     "triggerActive": "La condición está activa ahora mismo. Podrás proteger esta ruta en cuanto se normalice.",
     "conditionTitle": "Cuándo te pagamos",
     "covers": "Protege {label}"
@@ -430,6 +433,8 @@
   },
   "comingSoon": {
     "eyebrow": "Muy pronto",
+    "calibratingEyebrow": "En calibración",
+    "calibratingBody": "La pausamos mientras afinamos su precio con más datos. Si quieres, te avisamos cuando vuelva.",
     "whatTitle": "Qué va a proteger",
     "stepsTitle": "Cómo va a funcionar",
     "step1": "Eliges cuántos días quieres protegerte.",
@@ -528,6 +533,8 @@
     "minDeposit": "El mínimo es US$10.",
     "poolFull": "Este fondo ya está completo.",
     "maxDeposit": "Este fondo solo puede recibir hasta {amount}.",
+    "sourcePaused": "Pausada: el dato de esta protección dejó de actualizarse.",
+    "tierPaused": "Esta opción está en calibración por ahora.",
     "triggeredToday": "Esta protección ya se activó hoy. Podrás comprarla de nuevo mañana."
   },
   "map": {

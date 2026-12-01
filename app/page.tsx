@@ -3,6 +3,7 @@ import Header from '@/components/layout/Header'
 import BrowseClient from './BrowseClient'
 import type { ContractWithTiers, LatestOracleReading } from '@/lib/types'
 import type { DisplayMode } from '@/lib/currency/config'
+import { isLive } from '@/lib/launch'
 
 type Supabase = Awaited<ReturnType<typeof createClient>>
 
@@ -21,7 +22,7 @@ async function getLatestReadings(
   supabase: Supabase,
   contracts: ContractWithTiers[],
 ): Promise<Record<string, LatestOracleReading | null>> {
-  const live = contracts.filter((c) => c.launch_stage !== 'coming_soon')
+  const live = contracts.filter(isLive)
   const rows = await Promise.all(
     live.map((c) =>
       supabase

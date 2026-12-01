@@ -95,6 +95,7 @@
     "proName": "Pro",
     "basicExplain": "You get {payout} on the first bad day",
     "proExplain": "Up to {total} in total, {payout} per day",
+    "proPaused": "Pro is being recalibrated for now.",
     "proLocked": "Pro is available for periods of 3 days or more.",
     "groupLabel": "How many times should it pay you?"
   },
@@ -115,6 +116,7 @@
     "backed": "Backed",
     "payments": "{count, plural, one {# payout} other {# payouts}}",
     "ended": "Ended",
+    "calibrating": "Recalibrating",
     "soon": "Coming soon",
     "declined": "Declined",
     "active": "Active",
@@ -219,6 +221,7 @@
     "hideHistory": "Hide history",
     "mapLabel": "Map of the {route} route",
     "pickTier": "Choose how many times it should pay you.",
+    "sourcePaused": "Paused: this protection's data stopped updating. It will be back once it resumes.",
     "triggerActive": "The condition is active right now. You can protect this route once it clears.",
     "conditionTitle": "When we pay you",
     "covers": "Protects {label}"
@@ -430,6 +433,8 @@
   },
   "comingSoon": {
     "eyebrow": "Coming soon",
+    "calibratingEyebrow": "Recalibrating",
+    "calibratingBody": "We've paused it while we fine-tune its price with more data. We can let you know when it's back.",
     "whatTitle": "What it will protect",
     "stepsTitle": "How it will work",
     "step1": "You choose how many days you want protection.",
@@ -528,6 +533,8 @@
     "minDeposit": "The minimum is US$10.",
     "poolFull": "This pool is already full.",
     "maxDeposit": "This pool can only take up to {amount}.",
+    "sourcePaused": "Paused: this protection's data stopped updating.",
+    "tierPaused": "This option is being recalibrated for now.",
     "triggeredToday": "This protection already triggered today. You can buy it again tomorrow."
   },
   "map": {
