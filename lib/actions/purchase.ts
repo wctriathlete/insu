@@ -7,6 +7,8 @@ import { validateProviderCapacity, validateBuyerCapacity } from '@/lib/utils/cap
 import { dailyHazard, priceTenor, capacityFactor, tenorAvailable } from '@/lib/pricing/derivative'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
+import { activateHedgerPosition } from '@/lib/positions/activate'
+import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
 
 /** Stable codes the UI translates (messages errors.*); `error` stays English for logs. */
 export type PurchaseErrorCode =
@@ -31,6 +33,14 @@ export async function createHedgerPaymentIntent(
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { error: 'You must be signed in to purchase protection', code: 'signInToBuy' }
+
+  // Abandoned checkouts expire first, so they never count toward the cap
+  // below — before this, five abandoned checkouts locked a buyer out for good.
+  try {
+    await expireStaleCheckouts(createServiceClient(), getStripe(), { userId: user.id })
+  } catch (err) {
+    console.error('expireStaleCheckouts failed:', err)
+  }
 
   // Prevent flood: cap pending purchases at 5 per user
   const { count: pendingCount, error: countError } = await supabase
@@ -287,17 +297,11 @@ export async function activatePositionByPaymentIntent(
   const db = createServiceClient()
 
   if (position_type === 'hedger') {
-    const { data: position, error: updateError } = await db
-      .from('hedger_positions')
-      .update({ status: 'active' })
-      .eq('id', position_id)
-      .eq('user_id', user.id)
-      .eq('status', 'pending_payment')
-      .select('tier_id, premium_paid_usd, contract_id')
-      .single()
+    // Coverage starts now, at confirmed payment (see activateHedgerPosition).
+    const position = await activateHedgerPosition(db, { positionId: position_id, userId: user.id })
 
     let contractId: string
-    if (updateError || !position) {
+    if (!position) {
       // The Stripe webhook may have won the race and already activated this
       // position — that's a success for the buyer, not a failure. It also
       // means the webhook already counted the volume, so don't count it again.
@@ -308,8 +312,8 @@ export async function activatePositionByPaymentIntent(
         .single()
 
       if (!existing || existing.user_id !== user.id || existing.status !== 'active') {
-        console.error('hedger_positions update failed:', updateError, 'position_id:', position_id, 'user_id:', user.id)
-        return { error: `Failed to activate position: ${updateError?.message ?? 'no row matched'}` }
+        console.error('hedger_positions activation failed, position_id:', position_id, 'user_id:', user.id)
+        return { error: 'Failed to activate position: no row matched' }
       }
       contractId = existing.contract_id
     } else {

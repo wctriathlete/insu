@@ -127,6 +127,9 @@ export interface HedgerPosition {
   status: string
   purchased_at: string
   expires_at: string
+  /** Set at payment confirmation; null on rows activated before 2026-11-30. */
+  coverage_start?: string | null
+  coverage_end?: string | null
   coverage_period_days?: number | null
   payouts_remaining?: number | null
   payouts_made?: number

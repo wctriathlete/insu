@@ -360,6 +360,24 @@ describe('processPayouts — recurring contracts', () => {
     expect(await processPayouts(db as never, fakeStripe() as never)).toBe(0)
   })
 
+  it('settles from coverage_start (payment), not purchased_at (checkout opened)', async () => {
+    // Checkout opened 08:00 local, trigger 08:30, paid 09:00. The trigger
+    // fired before coverage began, so the day is not covered.
+    const db = recurringDb(
+      [recurringPosition({ purchased_at: at(day1, '14:00:00'), coverage_start: at(day1, '15:00:00'), coverage_end: windowEnd })],
+      [at(day1, '14:30:00')],
+    )
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(0)
+  })
+
+  it('stops paying at coverage_end', async () => {
+    const db = recurringDb(
+      [recurringPosition({ coverage_start: windowStart, coverage_end: '2026-06-16T23:59:59.000Z', payouts_remaining: 3 })],
+      [at(day3)],
+    )
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(0)
+  })
+
   it('reads past the 1000-row response cap (no trigger day silently dropped)', async () => {
     // 1,050 triggered readings early on day1 before the purchase, then one
     // payable trigger on day3. A single capped select ordered by time never

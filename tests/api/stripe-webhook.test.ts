@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { mockConstructEvent, mockUpdate, mockRpc, mockCreateNotification } = vi.hoisted(() => ({
+const { mockConstructEvent, mockUpdate, mockRpc, mockCreateNotification, mockActivate } = vi.hoisted(() => ({
   mockConstructEvent: vi.fn(),
   mockUpdate: vi.fn(),
   mockRpc: vi.fn(),
   mockCreateNotification: vi.fn(),
+  mockActivate: vi.fn(),
 }))
+
+// Activation itself (status guard, coverage stamp) is covered in
+// tests/lib/positions/activate.test.ts; here we check what the webhook does
+// with its result.
+vi.mock('@/lib/positions/activate', () => ({ activateHedgerPosition: mockActivate }))
 
 vi.mock('@/lib/notifications/create', () => ({
   createNotification: mockCreateNotification,
@@ -64,19 +70,14 @@ describe('POST /api/stripe-webhook', () => {
     mockRpc.mockResolvedValue({ data: null, error: null })
   })
 
-  it('activates a pending hedger position and increments contract volume', async () => {
-    const chain = makeUpdateChain({
-      data: { tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1' },
-      error: null,
-    })
-    mockUpdate.mockReturnValue(chain)
+  it('activates the pending position for this payment and increments contract volume', async () => {
+    mockActivate.mockResolvedValue({ id: 'pos-1', tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1', user_id: 'u1' })
 
     const res = await makeRequest()
     expect(res.status).toBe(200)
-
-    // The activation must only touch positions still awaiting payment —
-    // otherwise it races the activation server action and double-counts.
-    expect(chain.eq).toHaveBeenCalledWith('status', 'pending_payment')
+    // Matched on the payment too, so a replayed event for another intent
+    // cannot activate this position.
+    expect(mockActivate).toHaveBeenCalledWith(expect.anything(), { positionId: 'pos-1', paymentIntentId: 'pi_test' })
     expect(mockRpc).toHaveBeenCalledWith('increment_contract_volume', {
       p_contract_id: 'c1',
       p_amount: 240.27,
@@ -84,18 +85,16 @@ describe('POST /api/stripe-webhook', () => {
   })
 
   it('does nothing when the position was already activated by the server action', async () => {
-    mockUpdate.mockReturnValue(makeUpdateChain({ data: null, error: { message: 'no rows' } }))
+    mockActivate.mockResolvedValue(null)
 
     const res = await makeRequest()
     expect(res.status).toBe(200)
     expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockCreateNotification).not.toHaveBeenCalled()
   })
 
   it('does not credit the premium to pool capacity', async () => {
-    mockUpdate.mockReturnValue(makeUpdateChain({
-      data: { tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1' },
-      error: null,
-    }))
+    mockActivate.mockResolvedValue({ id: 'pos-1', tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1', user_id: 'u1' })
 
     await makeRequest()
     // Pool capacity comes from provider deposits; the primary activation path
@@ -105,29 +104,17 @@ describe('POST /api/stripe-webhook', () => {
   })
 
   it('tells the buyer their protection is active when the webhook activates it', async () => {
-    const chain = makeUpdateChain({
-      data: { tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1', user_id: 'u1' },
-      error: null,
-    })
-    mockUpdate.mockReturnValue(chain)
+    mockActivate.mockResolvedValue({ id: 'pos-1', tier_id: 't1', premium_paid_usd: 240.27, contract_id: 'c1', user_id: 'u1' })
 
     await makeRequest()
     // The buyer may have closed the tab before the server action ran, so this
     // fallback is the only path that can tell them they are covered.
-    expect(chain.select).toHaveBeenCalledWith(expect.stringContaining('user_id'))
     expect(mockCreateNotification).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       userId: 'u1',
       type: 'protection_purchased',
       contractId: 'c1',
       body: expect.stringContaining('POS-1'),
     }))
-  })
-
-  it('does not notify when the server action already activated (and notified)', async () => {
-    mockUpdate.mockReturnValue(makeUpdateChain({ data: null, error: { message: 'no rows' } }))
-
-    await makeRequest()
-    expect(mockCreateNotification).not.toHaveBeenCalled()
   })
 
   describe('provider deposits', () => {

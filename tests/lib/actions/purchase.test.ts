@@ -18,6 +18,8 @@ const {
   mockServiceProviderSelect,
   mockRpc,
   mockCreateNotification,
+  mockActivate,
+  mockExpireStaleCheckouts,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockTierQuery: vi.fn(),
@@ -34,7 +36,13 @@ const {
   mockServiceProviderSelect: vi.fn(),
   mockRpc: vi.fn(),
   mockCreateNotification: vi.fn(),
+  mockActivate: vi.fn(),
+  mockExpireStaleCheckouts: vi.fn(),
 }))
+
+// Covered by tests/lib/positions/*.test.ts against an in-memory DB.
+vi.mock('@/lib/positions/activate', () => ({ activateHedgerPosition: mockActivate }))
+vi.mock('@/lib/positions/checkoutExpiry', () => ({ expireStaleCheckouts: mockExpireStaleCheckouts }))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/notifications/create', () => ({ createNotification: mockCreateNotification }))
@@ -352,6 +360,21 @@ describe('createHedgerPaymentIntent', () => {
     expect((result as { expiresAt: string }).expiresAt).toBe(insertArg.expires_at)
   })
 
+  it('expires this buyer\'s abandoned checkouts before counting pending ones', async () => {
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-basic')
+    expect(mockExpireStaleCheckouts).toHaveBeenCalledWith(expect.anything(), expect.anything(), { userId: 'user-1' })
+  })
+
+  it('still sells when expiring stale checkouts fails', async () => {
+    mockExpireStaleCheckouts.mockRejectedValueOnce(new Error('stripe down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-basic')
+    expect(result).toHaveProperty('clientSecret')
+    vi.mocked(console.error).mockRestore()
+  })
+
   it('rejects when user has 5 or more pending_payment positions', async () => {
     // Override the count mock to return 5 pending positions
     // Re-use the same makeCountChain helper via the module-level setupMocks pattern
@@ -476,12 +499,14 @@ describe('activatePositionByPaymentIntent', () => {
   })
 
   it('activates the position and returns its id as the confirmation reference', async () => {
-    mockServiceHedgerUpdate.mockReturnValue(makeUpdateChain({ data: activatedPosition, error: null }))
+    mockActivate.mockResolvedValue({ id: 'pos-1', user_id: 'user-1', ...activatedPosition })
 
     const { activatePositionByPaymentIntent } = await import('@/lib/actions/purchase')
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ ok: true, positionId: 'pos-1' })
+    // Only the buyer's own pending position can be activated.
+    expect(mockActivate).toHaveBeenCalledWith(expect.anything(), { positionId: 'pos-1', userId: 'user-1' })
     expect(mockRpc).toHaveBeenCalledWith('increment_contract_volume', {
       p_contract_id: 'c1',
       p_amount: 240.27,
@@ -489,8 +514,8 @@ describe('activatePositionByPaymentIntent', () => {
   })
 
   it('treats a position already activated by the webhook as success, without double-counting volume', async () => {
-    // Guarded update matches no row because the Stripe webhook won the race.
-    mockServiceHedgerUpdate.mockReturnValue(makeUpdateChain({ data: null, error: { message: 'no rows' } }))
+    // No pending row matched because the Stripe webhook won the race.
+    mockActivate.mockResolvedValue(null)
     mockServiceHedgerSelect.mockReturnValue(
       makeSelectChain({ data: { status: 'active', user_id: 'user-1', contract_id: 'c1' }, error: null }),
     )
@@ -515,7 +540,7 @@ describe('activatePositionByPaymentIntent', () => {
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ error: 'Payment not confirmed (status: requires_payment_method)' })
-    expect(mockServiceHedgerUpdate).not.toHaveBeenCalled()
+    expect(mockActivate).not.toHaveBeenCalled()
   })
 
   it('reports a still-processing payment as pending without activating anything', async () => {
@@ -530,7 +555,7 @@ describe('activatePositionByPaymentIntent', () => {
     const result = await activatePositionByPaymentIntent('pi_test_secret_abc')
 
     expect(result).toEqual({ pending: true })
-    expect(mockServiceHedgerUpdate).not.toHaveBeenCalled()
+    expect(mockActivate).not.toHaveBeenCalled()
     expect(mockRpc).not.toHaveBeenCalled()
   })
 

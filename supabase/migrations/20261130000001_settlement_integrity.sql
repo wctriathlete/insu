@@ -19,3 +19,10 @@ REVOKE ALL ON settlement_runs FROM anon, authenticated;
 CREATE INDEX IF NOT EXISTS idx_oracle_contract_trigger_read
   ON oracle_readings (contract_id, read_at)
   WHERE trigger_met;
+
+-- A3: coverage starts at confirmed payment, not at checkout start
+-- (purchased_at is stamped when checkout opens). NULL on rows activated
+-- before this change; settlement falls back to purchased_at/expires_at.
+ALTER TABLE hedger_positions
+  ADD COLUMN IF NOT EXISTS coverage_start timestamptz,
+  ADD COLUMN IF NOT EXISTS coverage_end   timestamptz;

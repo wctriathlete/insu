@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient } from '@supabase/supabase-js'
 import { createNotification } from '@/lib/notifications/create'
+import { activateHedgerPosition } from '@/lib/positions/activate'
 
 export async function POST(req: NextRequest) {
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!)
@@ -39,14 +40,7 @@ export async function POST(req: NextRequest) {
       // Fallback activation only: the buyer's activation server action is the
       // primary path and may have already run — guard on status so the two
       // never both activate (and double-count volume) for the same position.
-      const { data: position } = await supabase
-        .from('hedger_positions')
-        .update({ status: 'active' })
-        .eq('id', position_id)
-        .eq('payment_intent_id', pi.id)
-        .eq('status', 'pending_payment')
-        .select('tier_id, premium_paid_usd, contract_id, user_id')
-        .single()
+      const position = await activateHedgerPosition(supabase, { positionId: position_id, paymentIntentId: pi.id })
 
       if (position) {
         // Pool capacity comes from provider deposits, never from premiums —

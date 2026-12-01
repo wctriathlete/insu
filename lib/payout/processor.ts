@@ -45,6 +45,10 @@ async function fetchAll<T>(build: () => any): Promise<T[]> { // eslint-disable-l
   }
 }
 
+/** Coverage runs from confirmed payment; older rows predate the column. */
+const coverageStart = (p: HedgerPosition) => p.coverage_start ?? p.purchased_at
+const coverageEnd = (p: HedgerPosition) => p.coverage_end ?? p.expires_at
+
 interface TriggerReading {
   id: string
   read_at: string
@@ -99,7 +103,7 @@ export async function processPayouts(
       // trigger that fired just before a purchase must still be seen, or a
       // later reading that day would look like the day's first trigger.
       const earliest = contractPositions
-        .map((p) => p.purchased_at)
+        .map(coverageStart)
         .reduce((a, b) => (new Date(a) < new Date(b) ? a : b))
       const since = marketDayStartUtc(marketDay(earliest))
       const readings = await fetchAll<TriggerReading>(() => db
@@ -161,9 +165,9 @@ async function settleContract(
   // Skip positions purchased after the trigger fired (they never covered the
   // event) and positions whose coverage window closed before the trigger fired
   const eligiblePositions = positions.filter((pos) =>
-    new Date(pos.purchased_at) <= new Date(triggerReadAt) &&
+    new Date(coverageStart(pos)) <= new Date(triggerReadAt) &&
     (!pos.coverage_period_days ||
-      new Date(pos.expires_at) >= new Date(triggerReadAt)),
+      new Date(coverageEnd(pos)) >= new Date(triggerReadAt)),
   )
 
   let paid = 0
@@ -286,8 +290,8 @@ async function settleRecurring(
   let paid = 0
   for (const pos of positions) {
     // Same market-local bucketing as the trigger days above
-    const windowStart = marketDay(pos.purchased_at)
-    const windowEnd = marketDay(pos.expires_at)
+    const windowStart = marketDay(coverageStart(pos))
+    const windowEnd = marketDay(coverageEnd(pos))
     let remaining = pos.payouts_remaining ?? 1
     let lastDay = pos.last_payout_date ?? null
     const startRemaining = remaining
@@ -295,11 +299,11 @@ async function settleRecurring(
       if (remaining <= 0) break
       if (day < windowStart || day > windowEnd) continue
       if (lastDay && day <= lastDay) continue
-      // A trigger that fired before this position was purchased is not a
+      // A trigger that fired before this position's coverage began is not a
       // covered event — without this, buying after the day's trigger still
       // collects at the next settlement run
       const firstTrigger = triggerDays.get(day)!
-      if (new Date(firstTrigger.read_at) < new Date(pos.purchased_at)) continue
+      if (new Date(firstTrigger.read_at) < new Date(coverageStart(pos))) continue
       const amount = await payoutOnce(db, stripe, contract.id, pos, day)
       if (amount > 0) {
         paid++

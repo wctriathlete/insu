@@ -315,7 +315,9 @@ export type Database = {
       hedger_positions: {
         Row: {
           contract_id: string
+          coverage_end: string | null
           coverage_period_days: number | null
+          coverage_start: string | null
           currency: string
           expires_at: string
           id: string
@@ -336,7 +338,9 @@ export type Database = {
         }
         Insert: {
           contract_id: string
+          coverage_end?: string | null
           coverage_period_days?: number | null
+          coverage_start?: string | null
           currency: string
           expires_at: string
           id?: string
@@ -357,7 +361,9 @@ export type Database = {
         }
         Update: {
           contract_id?: string
+          coverage_end?: string | null
           coverage_period_days?: number | null
+          coverage_start?: string | null
           currency?: string
           expires_at?: string
           id?: string
