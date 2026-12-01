@@ -121,6 +121,24 @@ describe('pollContracts', () => {
     expect(db._insert.mock.calls[1][0]).toMatchObject({ source: 'tomorrow.io' })
   })
 
+  it('does not count a contract whose reading insert was rejected', async () => {
+    const db = makeDb({ insertError: true })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stats = { due: 0 }
+    const count = await pollContracts(db as never, vi.fn().mockResolvedValue([
+      { source: 'openweathermap', reading_type: 'weather', value: { rain_mm: 5 } },
+    ]), undefined, stats)
+    expect(count).toBe(0)
+    expect(stats.due).toBe(1)
+    vi.restoreAllMocks()
+  })
+
+  it('counts contracts that were due even when their fetch returns nothing', async () => {
+    const stats = { due: 0 }
+    expect(await pollContracts(makeDb() as never, vi.fn().mockResolvedValue([]), undefined, stats)).toBe(0)
+    expect(stats.due).toBe(1)
+  })
+
   it('skips contracts when fetcher returns empty array', async () => {
     const db = makeDb()
     const count = await pollContracts(db as never, vi.fn().mockResolvedValue([]))
