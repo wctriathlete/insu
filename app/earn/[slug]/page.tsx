@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import Header from '@/components/layout/Header'
 import DepositFlow from '@/components/earn/DepositFlow'
 import type { ContractWithTiers } from '@/lib/types'
+import { isLive } from '@/lib/launch'
 
 export default async function DepositPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
@@ -17,7 +18,7 @@ export default async function DepositPage({ params }: { params: Promise<{ slug: 
     supabase.auth.getUser(),
   ])
   const contract = data as unknown as ContractWithTiers | null
-  if (!contract || contract.launch_stage === 'coming_soon') notFound()
+  if (!contract || !isLive(contract)) notFound()
 
   return (
     <>

@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { useRealtimeContracts } from '@/hooks/useRealtimeContracts'
-import { partitionByLaunchStage, homeSections } from '@/lib/launch'
+import { isLive, partitionByLaunchStage, homeSections } from '@/lib/launch'
 import { conditionView } from '@/lib/contracts/conditions'
 import { cityLabel, contractName, citySlugOf, productKind } from '@/lib/contracts/display'
 import { useSearch } from '@/lib/search-context'
@@ -80,7 +80,7 @@ export default function BrowseClient({ initialContracts, readings, displayMode }
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {results.map((c) =>
-              c.launch_stage === 'coming_soon' ? (
+              !isLive(c) ? (
                 <ComingSoonCard key={c.id} contract={c} />
               ) : (
                 <OfferCard key={c.id} contract={c} reading={readings[c.id] ?? null} displayMode={displayMode} />

@@ -95,8 +95,10 @@ export async function upsertContract(input: UpsertContractInput): Promise<string
     // Product launch: tell everyone who asked to be notified. Service client
     // reads launch_interest (RLS is owner-scoped); createNotification is
     // best-effort and per-user prefs-aware.
-    const wasComingSoon = (prevRow as { launch_stage?: string } | null)?.launch_stage === 'coming_soon'
-    if (wasComingSoon && input.launch_stage === 'live') {
+    // Coming soon → live, and calibrating → live (back on sale).
+    const prevStage = (prevRow as { launch_stage?: string } | null)?.launch_stage
+    const wasNotLive = prevStage === 'coming_soon' || prevStage === 'calibrating'
+    if (wasNotLive && input.launch_stage === 'live') {
       const { data: interested } = await supabase
         .from('launch_interest')
         .select('user_id')

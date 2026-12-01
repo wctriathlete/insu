@@ -579,6 +579,7 @@ export function ContractForm({ categories, contract }: Props) {
         >
           <option value="live">Live (purchasable)</option>
           <option value="coming_soon">Coming soon (notify-me only)</option>
+          <option value="calibrating">Calibrating (withdrawn from sale, notify-me)</option>
         </select>
       </div>
 

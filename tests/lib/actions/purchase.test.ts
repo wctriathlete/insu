@@ -164,7 +164,7 @@ const mockRecurringContract = {
   created_at: '2026-01-01T00:00:00Z',
 }
 
-const mockOracleReading = { value: { aqi: 100 } }
+const mockOracleReading = { value: { aqi: 100 }, read_at: new Date().toISOString() }
 
 // Serves both oracle_readings queries in the purchase flow:
 //  - the trigger-fired gate (select id ... eq(trigger_met) [gte] limit) — no .order
@@ -331,6 +331,31 @@ describe('createHedgerPaymentIntent', () => {
     const expected = coverageFor(new Date(), 3, { start: '07:00:00', end: '10:00:00' }).end
     await createHedgerPaymentIntent('tier-recurring', 3)
     expect(mockPositionInsert().insert.mock.calls[0][0].expires_at).toBe(expected)
+  })
+
+  it('refuses to sell when the contract\'s data source has gone dark', async () => {
+    setupMocks({ recurring: true, reading: { value: { aqi: 100 }, read_at: new Date(Date.now() - 30 * 3_600_000).toISOString() } })
+    mockContractQuery.mockReturnValue(makeContractChain({ ...mockRecurringContract, trigger_type: 'flood' }))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-recurring', 7)
+    expect(result).toMatchObject({ code: 'sourcePaused' })
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses fuel Pro while it is being recalibrated', async () => {
+    setupMocks({ recurring: true })
+    mockContractQuery.mockReturnValue(makeContractChain({ ...mockRecurringContract, trigger_type: 'fuel' }))
+    mockTierQuery.mockReturnValue(makeContractChain({ ...mockRecurringTier, max_payouts: 3 }))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-recurring', 7)
+    expect(result).toMatchObject({ code: 'tierPaused' })
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses a contract withdrawn for calibration', async () => {
+    mockContractQuery.mockReturnValue(makeContractChain({ ...mockContract, launch_stage: 'calibrating' }))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-basic')).toMatchObject({ code: 'closed' })
   })
 
   it('refuses a Pro (multi-payout) tier for periods under 3 days', async () => {

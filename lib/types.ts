@@ -58,7 +58,8 @@ export interface Corridor {
   created_at: string
 }
 
-export type LaunchStage = 'live' | 'coming_soon'
+/** 'calibrating': was live, withdrawn from sale until repriced; shown like coming soon. */
+export type LaunchStage = 'live' | 'coming_soon' | 'calibrating'
 
 export interface Contract {
   id: string

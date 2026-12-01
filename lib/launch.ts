@@ -1,15 +1,20 @@
 import type { CitySlug, ContractWithTiers } from './types'
 import { citySlugOf, commuteWindowOf, productKind } from './contracts/display'
 
-/** Missing/unknown stage counts as live so pre-migration rows keep working. */
+/** On sale? A missing stage counts as live so pre-migration rows keep working. */
+export function isLive(c: { launch_stage?: string | null }): boolean {
+  return !c.launch_stage || c.launch_stage === 'live'
+}
+
+/** Live vs. not on sale (coming soon, or withdrawn while calibrating). */
 export function partitionByLaunchStage<T extends { launch_stage?: string }>(
   contracts: T[],
 ): { live: T[]; comingSoon: T[] } {
   const live: T[] = []
   const comingSoon: T[] = []
   for (const c of contracts) {
-    if (c.launch_stage === 'coming_soon') comingSoon.push(c)
-    else live.push(c)
+    if (isLive(c)) live.push(c)
+    else comingSoon.push(c)
   }
   return { live, comingSoon }
 }

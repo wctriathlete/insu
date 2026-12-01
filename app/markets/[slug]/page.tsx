@@ -7,6 +7,7 @@ import type { DetailBundle } from '@/components/markets/ContractCheckout'
 import type { ContractDetailData, LatestOracleReading, Corridor } from '@/lib/types'
 import type { DisplayMode } from '@/lib/currency/config'
 import { aggregateDailyOracleSeries, type DailyMetricPoint } from '@/lib/oracle/dailySeries'
+import { isLive } from '@/lib/launch'
 
 // `*` (not an explicit column list) keeps this query valid before and after
 // the Sereno naming migration adds columns.
@@ -104,7 +105,7 @@ export default async function MarketPage({
     interested = !!interest.data
   }
 
-  if (contract.launch_stage === 'coming_soon') {
+  if (!isLive(contract)) {
     // "Muy pronto" is always a dark screen (handoff §6.11).
     return (
       <div data-theme="dark" className="min-h-screen bg-bg">
@@ -126,7 +127,7 @@ export default async function MarketPage({
         .select(CONTRACT_SELECT)
         .eq('corridor_id', siblingCorridorId)
         .eq('status', 'active')
-        .neq('launch_stage', 'coming_soon')
+        .eq('launch_stage', 'live')
         .maybeSingle()
       if (data) sibling = data as unknown as ContractDetailData
     }

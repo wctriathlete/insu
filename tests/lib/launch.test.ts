@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { partitionByLaunchStage, homeSections, upcomingWindow } from '@/lib/launch'
+import { isLive, partitionByLaunchStage, homeSections, upcomingWindow } from '@/lib/launch'
 import type { ContractWithTiers } from '@/lib/types'
 
 function contract(over: Partial<ContractWithTiers> & { id: string }): ContractWithTiers {
@@ -18,6 +18,17 @@ const corridor = (road: string, start: string) =>
   ({ road, name: road, window_start: start, window_end: '10:00:00' }) as ContractWithTiers['corridor']
 
 describe('partitionByLaunchStage', () => {
+  it('keeps products withdrawn for calibration off sale, with the coming-soon rows', () => {
+    const { live, comingSoon } = partitionByLaunchStage([
+      { id: 'a', launch_stage: 'live' },
+      { id: 'b', launch_stage: 'calibrating' },
+    ])
+    expect(live.map((c) => c.id)).toEqual(['a'])
+    expect(comingSoon.map((c) => c.id)).toEqual(['b'])
+    expect(isLive({ launch_stage: 'calibrating' })).toBe(false)
+    expect(isLive({})).toBe(true)
+  })
+
   it('splits coming-soon rows from live ones and treats a missing stage as live', () => {
     const { live, comingSoon } = partitionByLaunchStage([
       { id: 'a', launch_stage: 'live' },

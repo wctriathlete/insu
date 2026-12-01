@@ -43,6 +43,8 @@ export default function ComingSoonScreen({ contract, userId, initiallyInterested
   const [pending, startTransition] = useTransition()
   const description = contractDescription(contract, locale)
   const city = cityLabel(contract, t)
+  // Withdrawn from sale while repriced: same screen, honest label.
+  const calibrating = contract.launch_stage === 'calibrating'
 
   return (
     <main className="mx-auto w-full max-w-[640px] px-5 pb-12 pt-6">
@@ -50,12 +52,14 @@ export default function ComingSoonScreen({ contract, userId, initiallyInterested
         <BrandPattern />
       </div>
       <Eyebrow className="mt-6">
-        {t('comingSoon.eyebrow')}
+        {t(calibrating ? 'comingSoon.calibratingEyebrow' : 'comingSoon.eyebrow')}
         {city ? ` · ${city}` : ''}
       </Eyebrow>
       <DisplayTitle size="m" className="mt-2">
         {contractName(contract, locale, t)}
       </DisplayTitle>
+
+      {calibrating && <p className="mt-3 text-body text-ink-secondary">{t('comingSoon.calibratingBody')}</p>}
 
       {description && (
         <section className="mt-6">
