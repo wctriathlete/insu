@@ -671,7 +671,7 @@ describe('recurring settlement', () => {
     }
   }
 
-  it('basic position (payouts_remaining 1) pays once; position becomes knocked_out; contracts never settled', async () => {
+  it('basic position (payouts_remaining 1) pays once; position becomes paid_out; contracts never settled', async () => {
     const position = makeRecurringPosition({ payouts_remaining: 1 })
     const db = makeRecurringDb({
       triggeredReadings: [makeReading(day1)],
@@ -686,9 +686,10 @@ describe('recurring settlement', () => {
     expect(count).toBe(1)
     expect(stripe.customers.createBalanceTransaction).toHaveBeenCalledTimes(1)
 
-    // hedger_positions updated to knocked_out with payouts_remaining: 0
+    // hedger_positions updated to paid_out (a status the CHECK constraint allows)
+    // with payouts_remaining: 0
     expect(db._hedgerUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'knocked_out', payouts_remaining: 0 }),
+      expect.objectContaining({ status: 'paid_out', payouts_remaining: 0 }),
     )
     expect(db._hedgerUpdateEq).toHaveBeenCalledWith('id', 'rpos-1')
 
@@ -700,7 +701,7 @@ describe('recurring settlement', () => {
     expect(settledCall).toBeUndefined()
   })
 
-  it('pro position (payouts_remaining 3) + 4 distinct in-window trigger-days → exactly 3 payouts; knocked_out', async () => {
+  it('pro position (payouts_remaining 3) + 4 distinct in-window trigger-days → exactly 3 payouts; paid_out', async () => {
     const position = makeRecurringPosition({ id: 'rpos-pro', payouts_remaining: 3 })
     const db = makeRecurringDb({
       triggeredReadings: [makeReading(day1), makeReading(day2), makeReading(day3), makeReading(day4)],
@@ -715,8 +716,28 @@ describe('recurring settlement', () => {
     expect(stripe.customers.createBalanceTransaction).toHaveBeenCalledTimes(3)
 
     expect(db._hedgerUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'knocked_out', payouts_remaining: 0 }),
+      expect.objectContaining({ status: 'paid_out', payouts_remaining: 0 }),
     )
+  })
+
+  it('logs when the position update is rejected instead of failing silently', async () => {
+    const position = makeRecurringPosition({ payouts_remaining: 1 })
+    const db = makeRecurringDb({
+      triggeredReadings: [makeReading(day1)],
+      recurringContract,
+      recurringPositions: [position],
+    })
+    db._hedgerUpdateEq.mockResolvedValueOnce({ error: { message: 'violates check constraint' } })
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await processPayouts(db as never, makeStripe() as never)
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Failed to update recurring position',
+      'rpos-1',
+      expect.objectContaining({ message: 'violates check constraint' }),
+    )
+    errSpy.mockRestore()
   })
 
   it('same calendar day appearing twice in readings → only ONE payout', async () => {
