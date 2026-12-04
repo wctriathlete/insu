@@ -40,6 +40,15 @@ export interface DetailBundle {
   metricSeries: DailyMetricPoint[]
   /** Tier id → can be sold now under the city's exposure limits (server-computed). */
   roomByTier?: Record<string, boolean>
+  /** Present when this corridor sells on pricing v2 (server-computed). */
+  v2?: V2Sale
+}
+
+export interface V2Sale {
+  /** No fresh hazard: not for sale. */
+  paused: boolean
+  /** Tier id → the {1,5,10,20}-window menu. */
+  options: Record<string, Array<{ windows: number; premiumUsd: number; perWindowUsd: number; offered: boolean }>>
 }
 
 export interface InitialSelection {
@@ -100,25 +109,44 @@ export default function ContractCheckout({
   const hazard = basic
     ? dailyHazard(basic.base_probability, latestReading ? { value: latestReading.value } : null, contract.trigger_condition as never)
     : 0
+  // Pricing v2 corridors: weekday windows {1,5,10,20}, quoted on the server.
+  const v2 = bundle.v2 ?? null
+  const v2Option = (tierId: string, windows: number | null) =>
+    v2?.options[tierId]?.find((o) => o.windows === windows) ?? null
+  const v2Offered = (tierId: string, windows: number | null) =>
+    !tierSuspended(contract.trigger_type, tiers.find((x) => x.id === tierId)?.max_payouts ?? 1) &&
+    Boolean(v2Option(tierId, windows)?.offered)
   // Near-certain periods are hidden, not disabled (handoff §5 ChoiceOption).
-  const periods = isRecurring ? availablePeriods(hazard, periodMenuForContract(contract)) : []
+  // Under v2 a period is listed when some tier is on sale for it.
+  const periods = !isRecurring
+    ? []
+    : v2
+      ? (v2.options[basic?.id ?? '']?.map((o) => o.windows) ?? [])
+          .filter((w) => tiers.some((x) => v2Offered(x.id, w)))
+          .map((w) => ({ days: w }))
+      : availablePeriods(hazard, periodMenuForContract(contract))
   const defaultPeriod =
     periods.find((p) => p.days === initial?.periodDays)?.days ??
-    periods.find((p) => p.days === 7)?.days ??
+    periods.find((p) => p.days === (v2 ? 5 : 7))?.days ??
     periods[0]?.days ??
     null
   const [periodDays, setPeriodDays] = useState<number | null>(defaultPeriod)
 
   // ---- tiers ----------------------------------------------------------------
-  const quotes = isRecurring && periodDays
-    ? quoteTiers(contract.coverage_tiers, periodDays, contract.trigger_condition, latestReading)
-    : Object.fromEntries(contract.coverage_tiers.map((tier) => [tier.id, tier.premium_usd]))
+  const quotes: Record<string, number> = v2
+    ? Object.fromEntries(tiers.map((x) => [x.id, v2Option(x.id, periodDays)?.premiumUsd ?? x.premium_usd]))
+    : isRecurring && periodDays
+      ? quoteTiers(contract.coverage_tiers, periodDays, contract.trigger_condition, latestReading)
+      : Object.fromEntries(contract.coverage_tiers.map((tier) => [tier.id, tier.premium_usd]))
   // Same rule as the server (createHedgerPaymentIntent): the pool must back every payout the tier can make.
   // Exposure limits on the city pool, computed on the server; checkout re-checks the exact period.
   const hasRoom = (tier: (typeof tiers)[number]) => bundle.roomByTier?.[tier.id] ?? true
   const paused = (tier: (typeof tiers)[number]) => tierSuspended(contract.trigger_type, tier.max_payouts)
   const proLocked = (tier: (typeof tiers)[number]) =>
-    paused(tier) || (isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS)
+    paused(tier) ||
+    (v2
+      ? !v2Offered(tier.id, periodDays)
+      : isRecurring && tier.max_payouts > 1 && (periodDays ?? 0) < PRO_MIN_TENOR_DAYS)
   const selectable = tiers.filter((tier) => hasRoom(tier) && !proLocked(tier))
   const noRoom = tiers.every((tier) => !hasRoom(tier))
 
@@ -141,16 +169,23 @@ export default function ContractCheckout({
           : t('tiers.basicExplain', { payout }),
       price: money(quotes[x.id], currency, fx),
       disabled: locked || !hasRoom(x),
-      note: paused(x) ? t('tiers.proPaused') : locked ? t('tiers.proLocked') : !hasRoom(x) && !noRoom ? t('detail.noCapacityTitle') : undefined,
+      note: paused(x)
+        ? t('tiers.proPaused')
+        : locked
+          ? t(v2 ? 'tiers.notOffered' : 'tiers.proLocked')
+          : !hasRoom(x) && !noRoom
+            ? t('detail.noCapacityTitle')
+            : undefined,
     }
   })
 
   // ---- live condition + history --------------------------------------------
   const view = conditionView(contract, latestReading)
-  // Mirrors the server gate in createHedgerPaymentIntent (latest reading crossed).
-  const triggerActive = Boolean(latestReading?.trigger_met)
-  // Mirrors the server's sale gate on a dark source.
-  const sourcePaused = isRecurring && sourceIsDark(contract, latestReading?.read_at)
+  // Mirrors the server gate in createHedgerPaymentIntent (latest reading
+  // crossed). v2 sells during a jam: coverage starts at the next window.
+  const triggerActive = !v2 && Boolean(latestReading?.trigger_met)
+  // Mirrors the server's sale gate on a dark source (and, under v2, a stale hazard).
+  const sourcePaused = isRecurring && (sourceIsDark(contract, latestReading?.read_at) || Boolean(v2?.paused))
   const toDisplay = (v: number) =>
     kind === 'traffic' && corridor?.baseline_duration_s ? (corridor.baseline_duration_s * (1 + v / 100)) / 60 : v
   const historySeries = metricSeries.map((p) => ({ date: p.date, value: toDisplay(p.value) }))
@@ -163,18 +198,24 @@ export default function ContractCheckout({
   }
 
   // ---- dates ----------------------------------------------------------------
+  const isV2 = v2 != null
   const dates = useMemo(() => {
     if (!isRecurring || !periodDays) return null
     // Same rule the server stamps at payment: corridors start at the next
     // window opening ≥60 min away; other products start tomorrow.
-    const { start, days } = coverageFor(new Date(), periodDays, corridor ? { start: corridor.window_start, end: corridor.window_end } : null)
+    const { start, days } = coverageFor(
+      new Date(),
+      periodDays,
+      corridor ? { start: corridor.window_start, end: corridor.window_end } : null,
+      { businessDays: isV2 },
+    )
     // Say when it begins: a buyer in today's jam is protected from the next
     // window, not the one in progress.
     const starts = corridor
       ? t('detail.startsAt', { date: formatShortDay(start, locale), time: formatTime(start, locale) })
       : t('detail.startsOn', { date: formatShortDay(start, locale) })
     return `${starts} · ${formatDayRange(days[0], days[days.length - 1], locale)}`
-  }, [isRecurring, periodDays, corridor, locale, t])
+  }, [isRecurring, periodDays, corridor, locale, t, isV2])
 
   // ---- payment --------------------------------------------------------------
   const [step, setStep] = useState<Step>('choose')
@@ -259,6 +300,7 @@ export default function ContractCheckout({
         tier={tier}
         pricePaidUsd={price}
         periodDays={isRecurring ? periodDays : null}
+        businessDays={isV2}
         paidAt={paidAt ?? new Date()}
         confirmation={confirmation}
         currency={currency}
@@ -280,7 +322,14 @@ export default function ContractCheckout({
         : localCurrency
           ? t('common.approx', { amount: money(price, localCurrency, fx) })
           : null
-  const caption = [t('common.chargedInUsd'), approx, dates].filter(Boolean).join(' · ')
+  const perWindow = isV2 && tier && periodDays ? v2Option(tier.id, periodDays)?.perWindowUsd : null
+  const caption = [
+    perWindow != null ? t('detail.perWindow', { price: money(perWindow, currency, fx) }) : null,
+    t('common.chargedInUsd'),
+    approx,
+    isV2 ? t('detail.weekdaysOnly') : null,
+    dates,
+  ].filter(Boolean).join(' · ')
   const canBuy = isOpen && !noRoom && !triggerActive && !sourcePaused && tier != null && (!isRecurring || periodDays != null)
 
   return (
@@ -369,7 +418,7 @@ export default function ContractCheckout({
               legend={t('detail.periodLabel')}
               value={periodDays}
               onChange={(d) => step === 'choose' && setPeriodDays(d)}
-              options={periods.map((p) => ({ value: p.days, label: t('common.days', { count: p.days }) }))}
+              options={periods.map((p) => ({ value: p.days, label: t(isV2 ? 'common.windows' : 'common.days', { count: p.days }) }))}
             />
           )}
 
@@ -410,7 +459,7 @@ export default function ContractCheckout({
                     {loading
                       ? t('payment.preparing')
                       : isRecurring && periodDays
-                        ? t('detail.protect', { count: periodDays })
+                        ? t(isV2 ? 'detail.protectWindows' : 'detail.protect', { count: periodDays })
                         : t('detail.protectOnce')}
                   </Button>
                   {noRoom && (

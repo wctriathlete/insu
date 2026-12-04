@@ -25,7 +25,8 @@
     "english": "English",
     "dateRange": "del {start} al {end}",
     "minutes": "{count} min",
-    "new": "Nuevo"
+    "new": "Nuevo",
+    "windows": "{count, plural, one {# día hábil} other {# días hábiles}}"
   },
   "nav": {
     "home": "Inicio",
@@ -97,12 +98,14 @@
     "proExplain": "Hasta {total} en total, {payout} por día",
     "proPaused": "Pro está en calibración por ahora.",
     "proLocked": "Pro está disponible para periodos de 3 días o más.",
-    "groupLabel": "¿Cuántas veces quieres que te pague?"
+    "groupLabel": "¿Cuántas veces quieres que te pague?",
+    "notOffered": "No disponible para este periodo."
   },
   "deal": {
     "line": "Pagas {price} · recibes {payout}",
     "ifCrosses": "Pagas {price} · recibes {payout} si rebasa el límite",
-    "from": "Desde {price} · recibes {payout}"
+    "from": "Desde {price} · recibes {payout}",
+    "fromPerWindow": "Desde {price} por día hábil · recibes {payout}"
   },
   "status": {
     "watching": "Vigilando",
@@ -224,7 +227,10 @@
     "sourcePaused": "Pausada: el dato de esta protección dejó de actualizarse. Volverá en cuanto se reanude.",
     "triggerActive": "La condición está activa ahora mismo. Podrás proteger esta ruta en cuanto se normalice.",
     "conditionTitle": "Cuándo te pagamos",
-    "covers": "Protege {label}"
+    "covers": "Protege {label}",
+    "protectWindows": "Proteger {count, plural, one {# día hábil} other {# días hábiles}}",
+    "perWindow": "{price} por día hábil",
+    "weekdaysOnly": "De lunes a viernes"
   },
   "chart": {
     "title": "Últimos 30 días",

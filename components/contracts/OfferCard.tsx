@@ -22,6 +22,11 @@ interface Props {
   windowSwitch?: React.ReactNode
 }
 
+/** Pricing v2 stickers are per weekday window (set by the nightly reprice). */
+function isPerWindow(tier: { pricing_inputs?: unknown }): boolean {
+  return (tier.pricing_inputs as { model?: string } | null)?.model === 'v2'
+}
+
 /**
  * Offer ProtectionCard (handoff §5): icon chip, title, status word, live meter
  * and the deal line. The whole card is one link (stretched from the title);
@@ -66,7 +71,7 @@ export default function OfferCard({ contract, reading, displayMode, windowSwitch
 
       {basic && (
         <p className="mt-4 border-t border-border pt-3 text-body-s font-bold text-ink">
-          {t('deal.from', { price: fmt(basic.premium_usd), payout: fmt(basic.payout_usd) })}
+          {t(isPerWindow(basic) ? 'deal.fromPerWindow' : 'deal.from', { price: fmt(basic.premium_usd), payout: fmt(basic.payout_usd) })}
         </p>
       )}
     </article>
