@@ -15,7 +15,7 @@ export default async function AdminPricingPage() {
       <p className="mb-4 max-w-[820px] text-[13px] text-ink-muted">
         v1 is live: base probability × 1.15 × capacity factor on calendar days {'{1, 3, 7, 30}'}. v2 is not live yet: weekday
         hazard replayed on today&apos;s strike (recency-weighted), 10% Insu fee, costs, parameter and risk loads, utilization
-        surcharge, on business-day windows {'{1, 5, 10, 20}'}. A v2 period is offered only with a 5–50% chance of a payout and ≥50%
+        surcharge, on business-day windows {'{1, 5, 10, 20}'}. A v2 period is offered only with a 2–80% chance of a payout and ≥45%
         expected back; struck-through periods would not be sold.
       </p>
       <PricingReviewTable rows={rows} />
