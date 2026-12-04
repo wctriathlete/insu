@@ -10,9 +10,10 @@ import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
 import { activateHedgerPosition } from '@/lib/positions/activate'
 import { expireStaleCheckouts } from '@/lib/positions/checkoutExpiry'
 import { coverageFor, coverageDays } from '@/lib/utils/coverageWindow'
-import { loadCityPool, checkNewPosition, roomByTier } from '@/lib/risk/exposure'
+import { loadCityPool, checkNewPosition, roomByTier, type PoolState } from '@/lib/risk/exposure'
 import { citySlugOf } from '@/lib/contracts/display'
-import { SALE_TERMS_VERSION } from '@/lib/positions/terms'
+import { SALE_TERMS_VERSION, BUSINESS_WINDOW_TERMS_VERSION } from '@/lib/positions/terms'
+import { pricingV2Enabled, isV2Contract, loadHazard, v2Options } from '@/lib/pricing/v2/sale'
 import { isLive } from '@/lib/launch'
 import { sourceIsDark, tierSuspended } from '@/lib/contracts/saleGate'
 
@@ -87,20 +88,31 @@ export async function createHedgerPaymentIntent(
   }
 
   const isRecurring = contract.is_recurring
+  const service = createServiceClient()
+  const city = citySlugOf(contract as never)
+  if (!city) return { error: 'This protection is no longer open', code: 'closed' }
+  const corridor = (contract as { corridor?: { window_start: string; window_end: string; baseline_duration_s: number | null } | null }).corridor ?? null
+  // Pricing v2 (part B): with the switch on, corridors sell on the v2 hazard
+  // price in business windows under terms v2.
+  const v2 = isRecurring && !!corridor && isV2Contract(contract) && (await pricingV2Enabled(service))
 
   // A position must never cover an event that already happened: settlement
   // buckets recurring trigger-days by market-local date, so a purchase made
   // after today's trigger would collect immediately for an event it never
   // covered. One-time contracts stay blocked from first trigger until
-  // settlement.
+  // settlement. v2 corridor sales skip this (pricing decision 5, 2026-11-30):
+  // coverage starts at the next weekday window ≥60 min after payment, and
+  // settlement ignores any trigger before coverage starts.
   const firedQuery = supabase
     .from('oracle_readings')
     .select('id')
     .eq('contract_id', contract.id)
     .eq('trigger_met', true)
-  const { data: fired } = isRecurring
-    ? await firedQuery.gte('read_at', marketDayStartUtc(marketDay(new Date()))).limit(1)
-    : await firedQuery.limit(1)
+  const { data: fired } = v2
+    ? { data: null }
+    : isRecurring
+      ? await firedQuery.gte('read_at', marketDayStartUtc(marketDay(new Date()))).limit(1)
+      : await firedQuery.limit(1)
   if (fired && fired.length > 0) {
     return {
       error: isRecurring
@@ -115,8 +127,37 @@ export async function createHedgerPaymentIntent(
   let coveredDays: string[]
   let reservedUsd: number
   let payoutsRemaining: number
+  let pool: PoolState | null = null
 
-  if (isRecurring) {
+  if (v2 && corridor) {
+    if (!periodDays) return { error: 'Choose a protection period', code: 'choosePeriod' }
+    const { data: latest } = await supabase
+      .from('oracle_readings')
+      .select('read_at')
+      .eq('contract_id', contract.id)
+      .order('read_at', { ascending: false })
+      .limit(1)
+    // A dark source cannot settle honestly; a stale hazard cannot price.
+    const hazard = await loadHazard(service, contract.id)
+    if (sourceIsDark(contract, latest?.[0]?.read_at) || !hazard) {
+      return { error: 'Paused: this protection\'s data source has stopped updating.', code: 'sourcePaused' }
+    }
+    pool = await loadCityPool(service, city)
+    const window = { start: corridor.window_start, end: corridor.window_end }
+    const option = v2Options({ tier, hazard, contractId: contract.id, window, pool })
+      .find((o) => o.windows === periodDays)
+    // Off the menu, or blocked by the offer rule (including Pro under 3 windows).
+    if (!option?.offered) {
+      return { error: 'That protection period is not available for this market.', code: 'periodUnavailable' }
+    }
+    periodPremium = option.premiumUsd
+    // Preview; activation recomputes coverage from the actual payment time.
+    const preview = coverageFor(new Date(), periodDays, window, { businessDays: true })
+    expiresAt = preview.end
+    coveredDays = preview.days
+    reservedUsd = tier.max_payouts * tier.payout_usd
+    payoutsRemaining = tier.max_payouts
+  } else if (isRecurring) {
     if (!periodDays) return { error: 'Choose a protection period', code: 'choosePeriod' }
     if (tier.max_payouts > 1 && periodDays < PRO_MIN_TENOR_DAYS) {
       return { error: `Pro protection needs a period of ${PRO_MIN_TENOR_DAYS} days or more.`, code: 'periodUnavailable' }
@@ -152,7 +193,6 @@ export async function createHedgerPaymentIntent(
     periodPremium = priceTenor(tier.payout_usd, periodDays, p, tier.max_payouts, { capacityFactor: cap }).premiumUsd
     // Preview of the coverage this checkout buys if paid now; activation
     // recomputes it from the actual payment time.
-    const corridor = (contract as { corridor?: { window_start: string; window_end: string } | null }).corridor ?? null
     const preview = coverageFor(
       new Date(),
       periodDays,
@@ -175,9 +215,7 @@ export async function createHedgerPaymentIntent(
   // Exposure limits on the city's pool (lib/risk/exposure.ts): full
   // collateral, per-position, per corridor-day and per city-day. The service
   // client is needed to see every buyer's positions.
-  const city = citySlugOf(contract as never)
-  if (!city) return { error: 'This protection is no longer open', code: 'closed' }
-  const denial = checkNewPosition(await loadCityPool(createServiceClient(), city), {
+  const denial = checkNewPosition(pool ?? (await loadCityPool(service, city)), {
     contract_id: contract.id,
     payout_usd: Number(tier.payout_usd),
     max_payouts: payoutsRemaining,
@@ -229,10 +267,10 @@ export async function createHedgerPaymentIntent(
       // Terms frozen at sale — settlement reads these, never the live
       // contract/corridor/tier, so a recalibration or payout edit cannot
       // rewrite a position already sold.
-      terms_version: SALE_TERMS_VERSION,
+      terms_version: v2 ? BUSINESS_WINDOW_TERMS_VERSION : SALE_TERMS_VERSION,
       max_payouts: payoutsRemaining,
       trigger_condition: contract.trigger_condition,
-      strike_baseline_s: (contract as { corridor?: { baseline_duration_s: number | null } | null }).corridor?.baseline_duration_s ?? null,
+      strike_baseline_s: corridor?.baseline_duration_s ?? null,
     })
     .select('id')
     .single()

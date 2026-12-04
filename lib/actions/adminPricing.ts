@@ -1,5 +1,6 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { createServiceClient } from '@/lib/supabase/server'
 import { checkAdmin } from '@/lib/auth/admin'
 import { citySlugOf } from '@/lib/contracts/display'
@@ -7,6 +8,8 @@ import { loadCityPool, corridorUtilization, type PoolState } from '@/lib/risk/ex
 import { coverageFor } from '@/lib/utils/coverageWindow'
 import { compareTier, type TierComparison, type TierInput } from '@/lib/pricing/v2/compare'
 import type { Hazard } from '@/lib/pricing/v2/hazard'
+import { pricingV2Enabled, PRICING_V2_SETTING } from '@/lib/pricing/v2/sale'
+import { repriceAll } from '@/lib/pricing/reprice'
 import type { CitySlug } from '@/lib/types'
 
 export interface ContractPricingReview {
@@ -72,4 +75,41 @@ export async function getPricingReview(): Promise<ContractPricingReview[]> {
     })
   }
   return out
+}
+
+/** Is pricing v2 live for corridors? (admin + MFA) */
+export async function getPricingV2Switch(): Promise<boolean> {
+  const admin = await checkAdmin()
+  if (!admin.ok) throw new Error(admin.reason)
+  return pricingV2Enabled(createServiceClient())
+}
+
+/**
+ * Flip corridors between v1 and v2 pricing. Audit-logged; reprices at once so
+ * stickers match what checkout now sells. Positions already sold keep their
+ * own terms either way.
+ */
+export async function setPricingV2Switch(enabled: boolean): Promise<{ ok: true; repriced: number } | { ok: false; error: string }> {
+  const admin = await checkAdmin()
+  if (!admin.ok) return { ok: false, error: admin.reason }
+  const db = createServiceClient()
+  const before = await pricingV2Enabled(db)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { error } = await (db.from('app_settings' as any) as any).upsert(
+    { key: PRICING_V2_SETTING, value: enabled, updated_at: new Date().toISOString() },
+    { onConflict: 'key' },
+  )
+  if (error) return { ok: false, error: error.message }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await (db.from('admin_audit_log') as any).insert({
+    admin_id: admin.userId,
+    action: 'pricing_v2_switched',
+    metadata: { before, after: enabled },
+  })
+  const repriced = await repriceAll(db)
+  revalidatePath('/admin/pricing')
+  revalidatePath('/')
+  return { ok: true, repriced }
 }

@@ -2,8 +2,9 @@
  * Pricing v2 premium and offer rule (pricing proposal §3–§4), with the
  * decisions of 2026-11-30: Insu takes 10% of every sale, buyers get back
  * ~62% on mature corridors, products are priced to target, and a period is
- * offered only if it is real protection (5–50% chance of a payout) at fair
- * value (≥50% expected back).
+ * offered only if it is real protection (2–80% chance of a payout) at fair
+ * value (≥45% expected back; loosened from 5–50% / ≥50% on 2026-12-04 so
+ * longer passes and quiet-corridor single windows stay on sale).
  *
  *   p_u     = p̂ + z_u·σ                         parameter-risk load
  *   EL_u    = X · E[min(N, m) | p_u, φ]
@@ -24,9 +25,9 @@ export const V2_PARAMS = {
   /** Insu's platform fee, never at risk. */
   insuFee: 0.1,
   floorUsd: 5,
-  minChance: 0.05,
-  maxChance: 0.5,
-  minExpectedReturn: 0.5,
+  minChance: 0.02,
+  maxChance: 0.8,
+  minExpectedReturn: 0.45,
   proMinWindows: 3,
 } as const
 

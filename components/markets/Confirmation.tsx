@@ -18,6 +18,8 @@ interface Props {
   tier: CoverageTier
   pricePaidUsd: number
   periodDays: number | null
+  /** Pricing v2 corridor: the period counts weekday windows. */
+  businessDays?: boolean
   /** When payment was confirmed; coverage is derived from it as on the server. */
   paidAt: Date
   confirmation: string | null
@@ -31,6 +33,7 @@ export default function Confirmation({
   tier,
   pricePaidUsd,
   periodDays,
+  businessDays = false,
   paidAt,
   confirmation,
   currency,
@@ -42,7 +45,7 @@ export default function Confirmation({
 
   let dates: string | null = null
   if (periodDays) {
-    const { days } = coverageFor(paidAt, periodDays, corridor ? { start: corridor.window_start, end: corridor.window_end } : null)
+    const { days } = coverageFor(paidAt, periodDays, corridor ? { start: corridor.window_start, end: corridor.window_end } : null, { businessDays })
     dates = formatDayRange(days[0], days[days.length - 1], locale)
   }
 
@@ -54,7 +57,7 @@ export default function Confirmation({
   const rows: [string, string][] = [
     [t('confirm.route'), contractName(contract, locale, t)],
     ...(corridor ? [[t('confirm.window'), windowLabel(corridor, t)] as [string, string]] : []),
-    ...(periodDays ? [[t('confirm.period'), t('common.days', { count: periodDays })] as [string, string]] : []),
+    ...(periodDays ? [[t('confirm.period'), t(businessDays ? 'common.windows' : 'common.days', { count: periodDays })] as [string, string]] : []),
     ...(dates ? [[t('confirm.dates'), dates] as [string, string]] : []),
   ]
 

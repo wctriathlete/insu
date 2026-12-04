@@ -18,6 +18,7 @@ import { citySlugOf } from '@/lib/contracts/display'
 import { coverageDays, coverageFor } from '@/lib/utils/coverageWindow'
 import { PRO_MIN_TENOR_DAYS } from '@/lib/pricing/derivative'
 import { CHECKOUT_TTL_MS } from '@/lib/positions/checkoutExpiry'
+import { coversBusinessDaysOnly } from '@/lib/positions/terms'
 import type { CitySlug } from '@/lib/types'
 
 interface DbClient {
@@ -144,11 +145,11 @@ export async function loadCityPool(db: DbClient, city: CitySlug, now: Date = new
     db.from('provider_positions').select('capital_deposited_usd').in('contract_id', ids).eq('status', 'active').eq('is_test', false),
     db.from('payouts').select('amount_usd').in('contract_id', ids).neq('status', 'failed').gte('created_at', settings.ledger_started_at),
     db.from('hedger_positions')
-      .select('contract_id, payout_amount_usd, payouts_remaining, purchased_at, expires_at, coverage_start, coverage_end')
+      .select('contract_id, payout_amount_usd, payouts_remaining, purchased_at, expires_at, coverage_start, coverage_end, terms_version')
       .in('contract_id', ids)
       .eq('status', 'active'),
     db.from('hedger_positions')
-      .select('contract_id, payout_amount_usd, payouts_remaining, purchased_at, expires_at, coverage_start, coverage_end')
+      .select('contract_id, payout_amount_usd, payouts_remaining, purchased_at, expires_at, coverage_start, coverage_end, terms_version')
       .in('contract_id', ids)
       .eq('status', 'pending_payment')
       .gte('purchased_at', new Date(now.getTime() - CHECKOUT_TTL_MS).toISOString()),
@@ -174,12 +175,15 @@ export async function loadCityPool(db: DbClient, city: CitySlug, now: Date = new
     expires_at: string
     coverage_start: string | null
     coverage_end: string | null
+    terms_version: number | null
   }
   const positions = ([...(active.data ?? []), ...(pending.data ?? [])] as Row[]).map((p) => ({
     contract_id: p.contract_id,
     payout_usd: Number(p.payout_amount_usd),
     payouts_remaining: p.payouts_remaining ?? 1,
-    days: coverageDays(p.coverage_start ?? p.purchased_at, p.coverage_end ?? p.expires_at, windowOf.get(p.contract_id) ?? null),
+    days: coverageDays(p.coverage_start ?? p.purchased_at, p.coverage_end ?? p.expires_at, windowOf.get(p.contract_id) ?? null, {
+      businessDays: coversBusinessDaysOnly(p.terms_version),
+    }),
   }))
 
   const depositsUsd = ((deposits.data ?? []) as Array<{ capital_deposited_usd: number }>).reduce((s, d) => s + Number(d.capital_deposited_usd), 0)
@@ -196,19 +200,23 @@ export async function loadCityPool(db: DbClient, city: CitySlug, now: Date = new
 
 /**
  * Which tiers of a contract could be sold right now, for the shortest period
- * a buyer can choose (1 window/day for Basic, PRO_MIN_TENOR_DAYS for Pro).
- * Drives the "Sin cupo" state on the market page; checkout re-checks the
- * exact period.
+ * a buyer can choose (1 window/day for Basic, PRO_MIN_TENOR_DAYS for Pro, or
+ * the given v2 minimums in business windows). Drives the "Sin cupo" state on
+ * the market page; checkout re-checks the exact period.
  */
 export function roomByTier(
   pool: PoolState,
   contract: { id: string; window: { start: string; end: string } | null },
   tiers: Array<{ id: string; payout_usd: number; max_payouts: number }>,
   now: Date = new Date(),
+  v2?: { basicWindows: number; proWindows: number },
 ): Record<string, boolean> {
   const out: Record<string, boolean> = {}
   for (const t of tiers) {
-    const days = coverageFor(now, t.max_payouts > 1 ? PRO_MIN_TENOR_DAYS : 1, contract.window).days
+    const period = v2
+      ? (t.max_payouts > 1 ? v2.proWindows : v2.basicWindows)
+      : (t.max_payouts > 1 ? PRO_MIN_TENOR_DAYS : 1)
+    const days = coverageFor(now, period, contract.window, { businessDays: !!v2 }).days
     out[t.id] = checkNewPosition(pool, {
       contract_id: contract.id,
       payout_usd: Number(t.payout_usd),

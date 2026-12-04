@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { coverageFor, coverageDays } from '@/lib/utils/coverageWindow'
+import { coverageFor, coverageDays, isBusinessDay } from '@/lib/utils/coverageWindow'
 
 // Market-local time is permanently UTC-6 (see lib/utils/marketDay.ts):
 // local = UTC − 6h, so 13:00Z is 07:00 local.
@@ -93,5 +93,36 @@ describe('coverageDays', () => {
   it('skips a window that closed before a legacy position began', () => {
     // Bought 12:00 local: today's 07–10 window had passed
     expect(coverageDays('2026-07-12T18:00:00Z', '2026-07-13T18:00:00Z', AM)).toEqual(['2026-07-13'])
+  })
+})
+
+// 2026-12-04 is a Friday; 12-05/06 the weekend.
+describe('business-day coverage (terms v2)', () => {
+  it('knows weekdays from weekends', () => {
+    expect(['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07'].map(isBusinessDay)).toEqual([true, false, false, true])
+  })
+
+  it('bought Friday after the PM window: the first window is Monday', () => {
+    // Fri 21:00 local
+    const c = coverageFor('2026-12-05T03:00:00Z', 1, PM, { businessDays: true })
+    expect(c.days).toEqual(['2026-12-07'])
+    expect(c.start).toBe('2026-12-07T23:00:00.000Z')
+  })
+
+  it('5 windows bought Wednesday morning skip the weekend', () => {
+    // Wed 05:00 local, before the AM window
+    const c = coverageFor('2026-12-02T11:00:00Z', 5, AM, { businessDays: true })
+    expect(c.days).toEqual(['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08'])
+    expect(c.end).toBe('2026-12-08T16:00:00.000Z')
+  })
+
+  it('reading a stored interval back drops the weekend it spans', () => {
+    const c = coverageFor('2026-12-02T11:00:00Z', 5, AM, { businessDays: true })
+    expect(coverageDays(c.start, c.end, AM, { businessDays: true })).toEqual(c.days)
+    expect(coverageDays(c.start, c.end, AM)).toHaveLength(7)
+  })
+
+  it('calendar coverage is unchanged without the option', () => {
+    expect(coverageFor('2026-12-05T03:00:00Z', 1, PM).days).toEqual(['2026-12-05'])
   })
 })

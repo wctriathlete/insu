@@ -25,7 +25,8 @@
     "english": "English",
     "dateRange": "{start} to {end}",
     "minutes": "{count} min",
-    "new": "New"
+    "new": "New",
+    "windows": "{count, plural, one {# weekday} other {# weekdays}}"
   },
   "nav": {
     "home": "Home",
@@ -97,12 +98,14 @@
     "proExplain": "Up to {total} in total, {payout} per day",
     "proPaused": "Pro is being recalibrated for now.",
     "proLocked": "Pro is available for periods of 3 days or more.",
-    "groupLabel": "How many times should it pay you?"
+    "groupLabel": "How many times should it pay you?",
+    "notOffered": "Not available for this period."
   },
   "deal": {
     "line": "You pay {price} · you get {payout}",
     "ifCrosses": "You pay {price} · you get {payout} if it hits the line",
-    "from": "From {price} · you get {payout}"
+    "from": "From {price} · you get {payout}",
+    "fromPerWindow": "From {price} per weekday · you get {payout}"
   },
   "status": {
     "watching": "Watching",
@@ -224,7 +227,10 @@
     "sourcePaused": "Paused: this protection's data stopped updating. It will be back once it resumes.",
     "triggerActive": "The condition is active right now. You can protect this route once it clears.",
     "conditionTitle": "When we pay you",
-    "covers": "Protects {label}"
+    "covers": "Protects {label}",
+    "protectWindows": "Protect {count, plural, one {# weekday} other {# weekdays}}",
+    "perWindow": "{price} per weekday",
+    "weekdaysOnly": "Monday to Friday"
   },
   "chart": {
     "title": "Last 30 days",

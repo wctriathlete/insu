@@ -6,7 +6,15 @@ import { periodMenuForContract } from '@/lib/pricing/tenors'
 import { convertFromUsd } from '@/lib/currency/resolve'
 import { loadFxRates, type FxRates } from '@/lib/currency/rates'
 import type { TriggerCondition } from '@/lib/oracle/trigger'
+import { pricingV2Enabled, isV2Contract, loadHazard, v2Options, v2Sticker } from '@/lib/pricing/v2/sale'
+import type { Hazard } from '@/lib/pricing/v2/hazard'
 import type { CoverageTier, Contract } from '@/lib/types'
+
+/** Pricing v2 sticker context for a corridor contract (switch on, fresh hazard). */
+interface V2Context {
+  hazard: Hazard
+  window: { start: string; end: string }
+}
 
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -50,12 +58,25 @@ async function applyReprice(
   oracleMultiplier: number,
   reading: { value: Record<string, unknown> } | null,
   fx: FxRates,
+  v2: V2Context | null = null,
 ): Promise<void> {
   const oldPremium = tier.premium_usd
   let premiumUsd: number
   let inputs: Record<string, unknown>
 
-  if (contract.is_recurring) {
+  if (v2) {
+    // Sticker = cheapest per-window price on sale ("Desde $X por día hábil").
+    // Utilization is left out: the surcharge applies at checkout.
+    const options = v2Options({ tier, hazard: v2.hazard, contractId: contract.id, window: v2.window })
+    const sticker = v2Sticker(options)
+    premiumUsd = sticker.perWindowUsd
+    inputs = {
+      model: 'v2',
+      stickerWindows: sticker.windows,
+      hazard: v2.hazard,
+      menu: options.map((o) => ({ windows: o.windows, premiumUsd: o.premiumUsd, offered: o.offered })),
+    }
+  } else if (contract.is_recurring) {
     const condition = contract.trigger_condition as never
     const p = dailyHazard(tier.base_probability, reading, condition)
     const cap = capacityFactor(tier.current_capacity_usd, tier.max_capacity_usd)
@@ -94,18 +115,20 @@ async function applyReprice(
 export async function repriceAll(db: DbClient = getClient()): Promise<number> {
   const { data: contracts } = await db
     .from('contracts')
-    .select('*, coverage_tiers(*)')
+    .select('*, coverage_tiers(*), corridor:corridors(window_start, window_end)')
     .eq('status', 'active')
 
   if (!contracts) return 0
 
   const fx = await loadFxRates(db)
+  const v2On = await pricingV2Enabled(db)
   let count = 0
   for (const contract of contracts) {
     const { reading, multiplier } = await resolveReadingAndMultiplier(db, contract)
+    const v2 = v2On ? await v2Context(db, contract) : null
 
     for (const tier of (contract.coverage_tiers ?? []) as CoverageTier[]) {
-      await applyReprice(db, tier, contract as unknown as Contract, multiplier, reading, fx)
+      await applyReprice(db, tier, contract as unknown as Contract, multiplier, reading, fx, v2)
       count++
     }
   }
@@ -123,13 +146,23 @@ export async function repriceTier(tierId: string, db: DbClient = getClient()): P
 
   const { data: contract } = await db
     .from('contracts')
-    .select('*')
+    .select('*, corridor:corridors(window_start, window_end)')
     .eq('id', tier.contract_id)
     .single()
 
   if (!contract || contract.status !== 'active') return
 
   const { reading, multiplier } = await resolveReadingAndMultiplier(db, contract)
+  const v2 = (await pricingV2Enabled(db)) ? await v2Context(db, contract) : null
 
-  await applyReprice(db, tier as unknown as CoverageTier, contract as unknown as Contract, multiplier, reading, await loadFxRates(db))
+  await applyReprice(db, tier as unknown as CoverageTier, contract as unknown as Contract, multiplier, reading, await loadFxRates(db), v2)
+}
+
+/** v2 sticker inputs for a corridor contract; null keeps v1 (not a corridor, or no fresh hazard). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function v2Context(db: DbClient, contract: any): Promise<V2Context | null> {
+  const corridor = contract.corridor as { window_start: string; window_end: string } | null
+  if (!corridor || !isV2Contract(contract)) return null
+  const hazard = await loadHazard(db, contract.id)
+  return hazard ? { hazard, window: { start: corridor.window_start, end: corridor.window_end } } : null
 }

@@ -2,7 +2,8 @@ import { createClient } from '@supabase/supabase-js'
 import type { Contract, HedgerPosition, ProviderPosition } from '@/lib/types'
 import { createNotification } from '@/lib/notifications/create'
 import { marketDay, marketDayStartUtc } from '@/lib/utils/marketDay'
-import { triggeredUnderTerms, type SettlementReading } from '@/lib/positions/terms'
+import { isBusinessDay } from '@/lib/utils/coverageWindow'
+import { triggeredUnderTerms, coversBusinessDaysOnly, type SettlementReading } from '@/lib/positions/terms'
 
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -317,6 +318,7 @@ async function settleRecurring(
     // midnight, which must not count as one more covered day.
     const windowStart = marketDay(coverageStart(pos))
     const windowEnd = marketDay(new Date(new Date(coverageEnd(pos)).getTime() - 1))
+    const businessOnly = coversBusinessDaysOnly(pos.terms_version)
     let remaining = pos.payouts_remaining ?? 1
     if (pos.max_payouts) {
       // The cap comes from payouts actually made, not only the counter: if a
@@ -335,6 +337,8 @@ async function settleRecurring(
     for (const day of days) {
       if (remaining <= 0) break
       if (day < windowStart || day > windowEnd) continue
+      // Terms v2 cover weekday windows only — a weekend jam is not covered.
+      if (businessOnly && !isBusinessDay(day)) continue
       if (lastDay && day <= lastDay) continue
       // A trigger that fired before this position's coverage began is not a
       // covered event — without this, buying after the day's trigger still
