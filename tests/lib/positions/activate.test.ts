@@ -49,6 +49,16 @@ describe('activateHedgerPosition', () => {
     })
   })
 
+  it('terms v2 corridor product counts weekday windows only', async () => {
+    // Paid Thu Dec 3 09:00 local, mid-window → Fri Dec 4, then Mon Dec 7
+    const d = db({ coverage_period_days: 2, terms_version: 2 }, { id: 'c1', corridor_id: 'cor-am' })
+    await activateHedgerPosition(d as never, { positionId: 'pos-1', paidAt: new Date('2026-12-03T15:00:00.000Z') })
+    expect(d.rows('hedger_positions')[0]).toMatchObject({
+      coverage_start: '2026-12-04T13:00:00.000Z',
+      coverage_end: '2026-12-07T16:00:00.000Z',
+    })
+  })
+
   it('refuses to activate a corridor product whose corridor is missing', async () => {
     const d = db({}, { id: 'c1', corridor_id: 'cor-gone' })
     await expect(activateHedgerPosition(d as never, { positionId: 'pos-1', paidAt })).rejects.toThrow('cor-gone')

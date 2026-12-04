@@ -1,4 +1,5 @@
 import { coverageFor } from '@/lib/utils/coverageWindow'
+import { coversBusinessDaysOnly } from '@/lib/positions/terms'
 
 interface DbClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -18,6 +19,7 @@ interface PendingPosition {
   contract_id: string
   expires_at: string
   coverage_period_days: number | null
+  terms_version?: number | null
 }
 
 type Window = { start: string; end: string } | null
@@ -36,7 +38,9 @@ export function coverageAfterPayment(
 ): { start: string; end: string } {
   // One-time contracts run from payment to the deadline stored at checkout.
   if (!pending.coverage_period_days) return { start: paidAt.toISOString(), end: pending.expires_at }
-  const { start, end } = coverageFor(paidAt, pending.coverage_period_days, window)
+  const { start, end } = coverageFor(paidAt, pending.coverage_period_days, window, {
+    businessDays: coversBusinessDaysOnly(pending.terms_version),
+  })
   return { start, end }
 }
 
@@ -70,7 +74,7 @@ export async function activateHedgerPosition(
 ): Promise<ActivatedHedgerPosition | null> {
   let pendingQuery = db
     .from('hedger_positions')
-    .select('id, contract_id, expires_at, coverage_period_days')
+    .select('id, contract_id, expires_at, coverage_period_days, terms_version')
     .eq('id', opts.positionId)
     .eq('status', 'pending_payment')
   if (opts.userId) pendingQuery = pendingQuery.eq('user_id', opts.userId)

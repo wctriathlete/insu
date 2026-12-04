@@ -108,6 +108,12 @@ describe('loadCityPool', () => {
     expect(reservedUsd(p.positions)).toBe(200)
   })
 
+  it('a terms v2 position reserves only the weekday windows it spans', async () => {
+    const v2 = { contract_id: 'peri', status: 'active', payout_amount_usd: 100, payouts_remaining: 1, terms_version: 2, purchased_at: '2026-12-03T15:00:00Z', expires_at: '2026-12-07T16:00:00Z', coverage_start: '2026-12-04T13:00:00Z', coverage_end: '2026-12-07T16:00:00Z' }
+    const p = await loadCityPool(db({ hedger_positions: [v2] }) as never, 'cdmx', now)
+    expect(p.positions.map((x) => x.days)).toContainEqual(['2026-12-04', '2026-12-07'])
+  })
+
   it('falls back to the pilot defaults with no backstop when the city has no settings row', async () => {
     const d = db()
     d.tables.city_pools = []
