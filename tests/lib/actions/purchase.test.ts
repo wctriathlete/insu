@@ -22,6 +22,8 @@ const {
   mockExpireStaleCheckouts,
   mockCheckNewPosition,
   mockLoadCityPool,
+  mockPricingV2Enabled,
+  mockLoadHazard,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockTierQuery: vi.fn(),
@@ -42,10 +44,24 @@ const {
   mockExpireStaleCheckouts: vi.fn(),
   mockCheckNewPosition: vi.fn(),
   mockLoadCityPool: vi.fn(),
+  mockPricingV2Enabled: vi.fn(),
+  mockLoadHazard: vi.fn(),
 }))
 
 // The pool loader and limits are covered in tests/lib/risk/exposure.test.ts.
-vi.mock('@/lib/risk/exposure', () => ({ loadCityPool: mockLoadCityPool, checkNewPosition: mockCheckNewPosition }))
+vi.mock('@/lib/risk/exposure', () => ({
+  loadCityPool: mockLoadCityPool,
+  checkNewPosition: mockCheckNewPosition,
+  corridorUtilization: vi.fn(() => 0),
+}))
+
+// The switch and hazard reads are covered in tests/lib/pricing/v2/sale.test.ts;
+// v2Options stays real so the charged price is the engine's.
+vi.mock('@/lib/pricing/v2/sale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pricing/v2/sale')>()),
+  pricingV2Enabled: mockPricingV2Enabled,
+  loadHazard: mockLoadHazard,
+}))
 
 // Covered by tests/lib/positions/*.test.ts against an in-memory DB.
 vi.mock('@/lib/positions/activate', () => ({ activateHedgerPosition: mockActivate }))
@@ -255,6 +271,8 @@ function setupMocks(opts: { recurring?: boolean; firedRows?: unknown[]; reading?
   mockPaymentIntentsUpdate.mockResolvedValue({})
   mockLoadCityPool.mockResolvedValue({ collateralUsd: 10_000, positions: [] })
   mockCheckNewPosition.mockReturnValue(null)
+  mockPricingV2Enabled.mockResolvedValue(false)
+  mockLoadHazard.mockResolvedValue({ p: 0.12, sigma: 0.04, phi: 0.11, nDays: 104 })
 }
 
 describe('createHedgerPaymentIntent', () => {
@@ -563,6 +581,73 @@ describe('createHedgerPaymentIntent', () => {
       const result = await createHedgerPaymentIntent('tier-recurring', 7)
       expect(result).toHaveProperty('clientSecret')
     })
+  })
+})
+
+describe('createHedgerPaymentIntent — pricing v2 switch on', () => {
+  const corridorContract = {
+    ...mockRecurringContract,
+    trigger_condition: { metric: 'traffic_index', operator: 'gt', threshold: 50 },
+    corridor: { window_start: '07:00:00', window_end: '10:00:00', baseline_duration_s: 1800 },
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    process.env.STRIPE_SECRET_KEY = 'sk_test_mock_key'
+    setupMocks({ recurring: true })
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    mockPricingV2Enabled.mockResolvedValue(true)
+  })
+
+  it('sells business windows at the v2 price under terms v2', async () => {
+    const { v2Options } = await import('@/lib/pricing/v2/sale')
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    const result = await createHedgerPaymentIntent('tier-recurring', 5)
+    expect(result).toHaveProperty('clientSecret')
+    const expected = v2Options({
+      tier: mockRecurringTier,
+      hazard: { p: 0.12, sigma: 0.04, phi: 0.11, nDays: 104 },
+      contractId: 'c2',
+      window: { start: '07:00:00', end: '10:00:00' },
+    }).find((o) => o.windows === 5)!
+    expect(mockPaymentIntentsCreate).toHaveBeenCalledWith(expect.objectContaining({ amount: Math.round(expected.premiumUsd * 100) }))
+    const inserted = mockPositionInsert.mock.results[0].value.insert.mock.calls[0][0]
+    expect(inserted).toMatchObject({ terms_version: 2, coverage_period_days: 5, premium_paid_usd: expected.premiumUsd })
+  })
+
+  it('sells during a jam and after today\'s trigger (coverage starts at the next window)', async () => {
+    setupMocks({ recurring: true, firedRows: [{ id: 'r-fired' }], reading: { value: { traffic_index: 90 }, trigger_met: true, read_at: new Date().toISOString() } })
+    mockContractQuery.mockReturnValue(makeContractChain(corridorContract))
+    mockPricingV2Enabled.mockResolvedValue(true)
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 1)).toHaveProperty('clientSecret')
+  })
+
+  it('refuses periods off the {1,5,10,20} menu', async () => {
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 7)).toEqual(expect.objectContaining({ code: 'periodUnavailable' }))
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses periods the offer rule blocks', async () => {
+    // 20 windows at p 0.12 is a near-certain payout (>80%)
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 20)).toEqual(expect.objectContaining({ code: 'periodUnavailable' }))
+  })
+
+  it('pauses sales when the nightly hazard is missing or stale', async () => {
+    mockLoadHazard.mockResolvedValue(null)
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    expect(await createHedgerPaymentIntent('tier-recurring', 5)).toEqual(expect.objectContaining({ code: 'sourcePaused' }))
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled()
+  })
+
+  it('leaves non-corridor recurring contracts on v1', async () => {
+    mockContractQuery.mockReturnValue(makeContractChain(mockRecurringContract))
+    const { createHedgerPaymentIntent } = await import('@/lib/actions/purchase')
+    await createHedgerPaymentIntent('tier-recurring', 7)
+    const inserted = mockPositionInsert.mock.results[0].value.insert.mock.calls[0][0]
+    expect(inserted.terms_version).toBe(1)
   })
 })
 
