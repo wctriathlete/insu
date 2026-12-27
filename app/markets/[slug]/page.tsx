@@ -8,7 +8,8 @@ import type { ContractDetailData, LatestOracleReading, Corridor } from '@/lib/ty
 import type { DisplayMode } from '@/lib/currency/config'
 import { aggregateDailyOracleSeries, type DailyMetricPoint } from '@/lib/oracle/dailySeries'
 import { isLive } from '@/lib/launch'
-import { loadCityPool, roomByTier } from '@/lib/risk/exposure'
+import { loadCityPool, roomByTier, type PoolState } from '@/lib/risk/exposure'
+import { pricingV2Enabled, isV2Contract, loadHazard, v2Options } from '@/lib/pricing/v2/sale'
 import { citySlugOf } from '@/lib/contracts/display'
 
 // `*` (not an explicit column list) keeps this query valid before and after
@@ -75,30 +76,55 @@ async function loadBundle(supabase: Supabase, contract: ContractDetailData): Pro
 }
 
 /**
- * Mark which tiers can be sold now under the city's exposure limits. Needs
- * the service client (every buyer's positions); only booleans reach the page.
- * On failure the page stays buyable and checkout enforces the limits.
+ * Server-side sale info: which tiers can be sold now under the city's
+ * exposure limits and, with pricing v2 switched on, the v2 quotes for
+ * corridor contracts. Needs the service client (every buyer's positions,
+ * hazards); only prices and booleans reach the page. If the pool cannot be
+ * loaded the page stays buyable and checkout enforces the limits.
  */
-async function attachRoom(bundles: DetailBundle[]): Promise<DetailBundle[]> {
+async function attachSaleInfo(bundles: DetailBundle[]): Promise<DetailBundle[]> {
+  const db = createServiceClient()
+  const v2On = await pricingV2Enabled(db)
+  let pool: PoolState | null = null
   try {
     const city = citySlugOf(bundles[0].contract as never)
-    if (!city) return bundles
-    const pool = await loadCityPool(createServiceClient(), city)
-    return bundles.map((b) => {
-      const c = b.contract.corridor as Corridor | null
-      return {
-        ...b,
-        roomByTier: roomByTier(
-          pool,
-          { id: b.contract.id, window: c ? { start: c.window_start, end: c.window_end } : null },
-          b.contract.coverage_tiers,
-        ),
-      }
-    })
+    if (city) pool = await loadCityPool(db, city)
   } catch (err) {
     console.error('[MarketPage] exposure check failed:', err)
-    return bundles
   }
+  const now = new Date()
+
+  return Promise.all(
+    bundles.map(async (b) => {
+      const c = b.contract.corridor as Corridor | null
+      const window = c ? { start: c.window_start, end: c.window_end } : null
+      const v2 = v2On && !!window && isV2Contract(b.contract)
+      const out: DetailBundle = { ...b }
+      if (pool) {
+        out.roomByTier = roomByTier(pool, { id: b.contract.id, window }, b.contract.coverage_tiers, now, v2 ? { basicWindows: 1, proWindows: 5 } : undefined)
+      }
+      if (v2 && window) {
+        const hazard = await loadHazard(db, b.contract.id, now)
+        out.v2 = {
+          paused: !hazard,
+          options: hazard
+            ? Object.fromEntries(
+                b.contract.coverage_tiers.map((t) => [
+                  t.id,
+                  v2Options({ tier: t, hazard, contractId: b.contract.id, window, pool, now }).map((o) => ({
+                    windows: o.windows,
+                    premiumUsd: o.premiumUsd,
+                    perWindowUsd: o.perWindowUsd,
+                    offered: o.offered,
+                  })),
+                ]),
+              )
+            : {},
+        }
+      }
+      return out
+    }),
+  )
 }
 
 export default async function MarketPage({
@@ -162,7 +188,7 @@ export default async function MarketPage({
     }
   }
 
-  const bundles = await attachRoom(
+  const bundles = await attachSaleInfo(
     await Promise.all([contract, ...(sibling ? [sibling] : [])].map((c) => loadBundle(supabase, c))),
   )
   const periodDays = Number(query.period)

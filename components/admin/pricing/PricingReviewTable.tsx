@@ -1,12 +1,12 @@
 import type { ContractPricingReview } from '@/lib/actions/adminPricing'
-import type { OfferBlock } from '@/lib/pricing/v2/premium'
+import { V2_PARAMS, type OfferBlock } from '@/lib/pricing/v2/premium'
 
 const pct = (x: number) => `${(100 * x).toFixed(1)}%`
 const usd = (x: number) => `$${x.toFixed(2)}`
 const BLOCK: Record<OfferBlock, string> = {
-  tooUnlikely: '<5% chance',
-  tooLikely: '>50% chance',
-  poorValue: '<50% back',
+  tooUnlikely: `<${100 * V2_PARAMS.minChance}% chance`,
+  tooLikely: `>${100 * V2_PARAMS.maxChance}% chance`,
+  poorValue: `<${100 * V2_PARAMS.minExpectedReturn}% back`,
   proTooShort: 'Pro <3',
 }
 

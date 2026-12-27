@@ -100,6 +100,13 @@ describe('quoteV2', () => {
     expect(q.blocks).toContain('tooLikely')
   })
 
+  it('keeps quiet single windows and long passes on sale (offer rule loosened 2026-12-04)', () => {
+    const quiet = { p: 0.042, sigma: 0.025, phi: 0.01, nDays: 105 }
+    expect(quoteV2({ payoutUsd: 100, maxPayouts: 1, windows: 1, hazard: quiet }).offered).toBe(true)
+    const busy = { p: 0.12, sigma: 0.04, phi: 0.11, nDays: 104 }
+    expect(quoteV2({ payoutUsd: 100, maxPayouts: 1, windows: 10, hazard: busy }).offered).toBe(true)
+  })
+
   it('offers Pro only for 3+ windows', () => {
     expect(quoteV2({ payoutUsd: 100, maxPayouts: 3, windows: 1, hazard }).blocks).toContain('proTooShort')
   })

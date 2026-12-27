@@ -11,8 +11,7 @@ async function handleReprice(req: NextRequest) {
   // Refresh the day's official rates first so premium_mxn uses them. Best-effort:
   // a failed feed leaves the last good rate (or the constant) in place.
   const fx = await refreshFxRates(createServiceClient())
-  const count = await repriceAll()
-  // Pricing v2 hazards (read by the v1-vs-v2 review; not yet used to price).
+  // Pricing v2 hazards first, so v2 stickers (switch on) use tonight's.
   // Best-effort: never blocks the reprice.
   let hazards: number | string = 0
   try {
@@ -21,6 +20,7 @@ async function handleReprice(req: NextRequest) {
     hazards = `failed: ${err instanceof Error ? err.message : String(err)}`
     console.error('refreshHazards failed:', err)
   }
+  const count = await repriceAll()
   return NextResponse.json({
     repriced: count,
     hazards,

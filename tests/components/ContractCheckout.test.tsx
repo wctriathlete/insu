@@ -187,4 +187,56 @@ describe('ContractCheckout', () => {
     renderCheckout()
     expect(screen.getByRole('link', { name: /Aportar capital a esta protección/ })).toHaveAttribute('href', '/earn/flood-heavy-rain-cdmx')
   })
+
+  describe('pricing v2 corridors', () => {
+    const v2 = (over: Partial<NonNullable<DetailBundle['v2']>> = {}): DetailBundle['v2'] => ({
+      paused: false,
+      options: {
+        basic: [
+          { windows: 1, premiumUsd: 21.16, perWindowUsd: 21.16, offered: true },
+          { windows: 5, premiumUsd: 67.9, perWindowUsd: 13.58, offered: true },
+          { windows: 10, premiumUsd: 110, perWindowUsd: 11, offered: true },
+          { windows: 20, premiumUsd: 180, perWindowUsd: 9, offered: false },
+        ],
+        pro: [
+          { windows: 1, premiumUsd: 30, perWindowUsd: 30, offered: false },
+          { windows: 5, premiumUsd: 120, perWindowUsd: 24, offered: true },
+          { windows: 10, premiumUsd: 200, perWindowUsd: 20, offered: true },
+          { windows: 20, premiumUsd: 300, perWindowUsd: 15, offered: false },
+        ],
+      },
+      ...over,
+    })
+    const withV2 = (sale = v2(), reading = freshReading()) => ({ ...bundle(undefined, reading as DetailBundle['latestReading']), v2: sale })
+
+    it('sells weekday windows on sale only, defaults to 5, and shows the per-window price', () => {
+      renderCheckout(withV2())
+      const period = screen.getByRole('group', { name: 'Periodo de protección' })
+      expect(within(period).getAllByRole('radio').map((r) => r.getAttribute('aria-label') ?? r.closest('label')?.textContent)).toHaveLength(3)
+      expect(within(period).getByRole('radio', { name: '5 días hábiles' })).toBeChecked()
+      expect(within(period).queryByRole('radio', { name: '20 días hábiles' })).not.toBeInTheDocument()
+      expect(screen.getByText(/US\$14 por día hábil/)).toBeInTheDocument()
+      expect(screen.getByText(/De lunes a viernes/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Proteger 5 días hábiles' })).toBeEnabled()
+    })
+
+    it('dims a tier the offer rule withholds for the chosen period', async () => {
+      renderCheckout(withV2())
+      await userEvent.click(screen.getByRole('radio', { name: '1 día hábil' }))
+      expect(screen.getByRole('radio', { name: /Pro · hasta 3 veces/ })).toBeDisabled()
+      expect(screen.getAllByText('No disponible para este periodo.').length).toBeGreaterThan(0)
+    })
+
+    it('keeps selling while the trigger is active (coverage starts at the next window)', () => {
+      renderCheckout(withV2(v2(), { ...freshReading(), trigger_met: true }))
+      expect(screen.queryByText(/La condición está activa ahora mismo/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Proteger 5 días hábiles' })).toBeEnabled()
+    })
+
+    it('pauses when the hazard is stale', () => {
+      renderCheckout(withV2(v2({ paused: true, options: {} })))
+      expect(screen.getByText(/el dato de esta protección dejó de actualizarse/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Proteger/ })).toBeDisabled()
+    })
+  })
 })

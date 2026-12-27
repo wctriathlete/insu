@@ -10,6 +10,19 @@ import type { HedgerPosition } from '@/lib/types'
  */
 export const SALE_TERMS_VERSION = 1
 
+/**
+ * Terms v2 (pricing v2): a corridor position sold on the v2 price covers
+ * `coverage_period_days` business windows — weekday windows only, for
+ * coverage, settlement and exposure alike. Otherwise the same frozen terms
+ * as v1.
+ */
+export const BUSINESS_WINDOW_TERMS_VERSION = 2
+
+/** Does a position with this terms version count weekday windows only? */
+export function coversBusinessDaysOnly(termsVersion: number | null | undefined): boolean {
+  return (termsVersion ?? 0) >= BUSINESS_WINDOW_TERMS_VERSION
+}
+
 export interface SettlementReading {
   id: string
   read_at: string

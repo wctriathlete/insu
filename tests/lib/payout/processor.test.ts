@@ -388,6 +388,22 @@ describe('processPayouts — recurring contracts', () => {
     expect(db.rows('payouts')[0].trigger_day).toBe(day1)
   })
 
+  it('terms v2: a weekend trigger is not covered; the next weekday one pays', async () => {
+    // 2026-06-14 is a Sunday, 06-15 a Monday.
+    const terms = { terms_version: 2, trigger_condition: { metric: 'x', operator: 'gte', threshold: 1 } }
+    const db = recurringDb([recurringPosition({ ...terms, payouts_remaining: 3 })], [])
+    for (const t of [at('2026-06-14'), at(day1)]) db.rows('oracle_readings').push({ ...reading('rc-1', t), value: { x: 2 } })
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(1)
+    expect(db.rows('payouts')[0].trigger_day).toBe(day1)
+  })
+
+  it('terms v1 still pays a weekend trigger', async () => {
+    const terms = { terms_version: 1, trigger_condition: { metric: 'x', operator: 'gte', threshold: 1 } }
+    const db = recurringDb([recurringPosition({ ...terms, payouts_remaining: 3 })], [])
+    db.rows('oracle_readings').push({ ...reading('rc-1', at('2026-06-14')), value: { x: 2 } })
+    expect(await processPayouts(db as never, fakeStripe() as never)).toBe(1)
+  })
+
   it('frozen terms: pays the amount sold, not a later tier edit', async () => {
     // Sold at $500; the tier was later lowered to $100.
     const db = recurringDb([recurringPosition({ terms_version: 1, trigger_condition: { metric: 'x', operator: 'gte', threshold: 1 }, payout_amount_usd: 500 })], [])
